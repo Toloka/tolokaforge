@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -489,14 +490,15 @@ class TestTeardown:
         stop_calls = [c for c in factory.last.calls if c[0] == "stop"]
         assert len(stop_calls) == 1
 
-    def test_a_down_still_running_keeps_its_compose_context(
+    def test_a_down_still_running_keeps_its_compose_context_until_it_ends(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The temp dir is the ``down``'s cwd and holds its compose file, so a
-        teardown that stops waiting must not remove it under the running ``down``."""
+        teardown that stops waiting must not remove it under the running ``down``;
+        the ``down`` removes it once it ends."""
         monkeypatch.setattr(compose_materialisation, "COMPOSE_DOWN_TIMEOUT_S", 0.2)
         release = threading.Event()
         factory = _FactoryRecorder(stop_release=release)
@@ -512,6 +514,10 @@ class TestTeardown:
             assert "leaving" in caplog.text and str(temp_dir) in caplog.text
         finally:
             release.set()
+        deadline = time.monotonic() + 10
+        while temp_dir.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not temp_dir.exists()
 
     def test_teardown_is_idempotent(self, tmp_path: Path) -> None:
         """A second teardown call is a no-op: compose ``stop`` runs

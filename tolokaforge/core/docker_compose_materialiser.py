@@ -252,12 +252,12 @@ class DockerComposeMaterialiser:
                     router.container_name,
                     typed.stack_id,
                 )
-        if shutdown_compose(typed.compose):
+        if shutdown_compose(typed.compose, context_dir=typed.temp_dir):
             shutil.rmtree(typed.temp_dir, ignore_errors=True)
             return
         logger.error(
-            "DockerComposeMaterialiser.teardown: leaving %s in place for the unfinished "
-            "down of stack %r",
+            "DockerComposeMaterialiser.teardown: leaving %s in place until the unfinished "
+            "down of stack %r ends",
             typed.temp_dir,
             typed.stack_id,
         )

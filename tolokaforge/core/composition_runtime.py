@@ -323,7 +323,8 @@ class ComposeMaterialiser(Protocol):
     def teardown(self, handle: StackHandle) -> None:
         """Stop routers, ``shutdown_compose``, remove the temp dir once the
         ``down`` is over (a ``down`` still running after its wait keeps it, as
-        its compose context). Idempotent; never raises past its own ``try/finally``."""
+        its compose context, and removes it when it ends). Idempotent; never
+        raises past its own ``try/finally``."""
 
 
 @runtime_checkable

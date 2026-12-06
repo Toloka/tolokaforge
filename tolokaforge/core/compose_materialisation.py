@@ -1338,7 +1338,9 @@ the run for 92 minutes, until the job around the run killed it.
 """
 
 
-def shutdown_compose(compose: DockerCompose, *, timeout_s: float | None = None) -> bool:
+def shutdown_compose(
+    compose: DockerCompose, *, context_dir: Path | None = None, timeout_s: float | None = None
+) -> bool:
     """Best-effort ``docker compose down --volumes``, waited on for *timeout_s*
     (:data:`COMPOSE_DOWN_TIMEOUT_S` when ``None``). Never raises.
 
@@ -1348,20 +1350,41 @@ def shutdown_compose(compose: DockerCompose, *, timeout_s: float | None = None) 
     daemon thread: it runs in the compose context, so the caller must leave that
     directory in place. Whatever hung it would hang a second ``down`` too, so
     waiting longer buys nothing.
+
+    *context_dir* is that compose context. After a ``False``, the ``down``'s own
+    thread removes it once the ``down`` ends: the stack's compose file is in it,
+    and for a stack with a runner that file carries the credentials payload, so
+    it must not outlive the ``down`` that still needed it.
     """
     wait_s = COMPOSE_DOWN_TIMEOUT_S if timeout_s is None else timeout_s
+    lock = threading.Lock()
+    down_over = False
+    caller_gave_up = False
 
     def _down() -> None:
+        nonlocal down_over
         try:
             compose.stop(down=True)
         except Exception:  # noqa: BLE001 — best-effort teardown
             logger.exception("compose_materialisation: docker compose down failed")
+        with lock:
+            down_over = True
+            remove_context = caller_gave_up and context_dir is not None
+        if remove_context:
+            shutil.rmtree(context_dir, ignore_errors=True)
+            logger.warning(
+                "compose_materialisation: the docker compose down that outlived its wait "
+                "has ended; removed its compose context %s",
+                context_dir,
+            )
 
     worker = threading.Thread(target=_down, name="compose-down", daemon=True)
     worker.start()
     worker.join(wait_s)
-    if not worker.is_alive():
-        return True
+    with lock:
+        if down_over:
+            return True
+        caller_gave_up = True
     logger.error(
         "compose_materialisation: docker compose down did not finish in %.0f s; "
         "teardown goes on without it, and the stack's containers may still exist",
@@ -1398,11 +1421,12 @@ def cleanup_partial_materialisation(compose: DockerCompose | None, temp_dir: Pat
     (``compose is None`` — the DockerCompose was never constructed) and
     the late-failure case (containers up but endpoint resolution
     failed). A ``down`` still running after its wait keeps *temp_dir*,
-    which is its compose context.
+    which is its compose context, until it ends.
     """
-    if compose is not None and not shutdown_compose(compose):
+    if compose is not None and not shutdown_compose(compose, context_dir=temp_dir):
         logger.error(
-            "compose_materialisation: leaving %s in place for the unfinished down", temp_dir
+            "compose_materialisation: leaving %s in place until the unfinished down ends",
+            temp_dir,
         )
         return
     shutil.rmtree(temp_dir, ignore_errors=True)

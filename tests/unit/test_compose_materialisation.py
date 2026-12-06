@@ -505,6 +505,47 @@ class TestShutdownCompose:
         assert "docker compose down failed" in caplog.text
         assert "docker daemon disconnected" in caplog.text
 
+    def test_a_down_that_ends_in_time_leaves_its_context_to_the_caller(
+        self, tmp_path: Path
+    ) -> None:
+        context = tmp_path / "context"
+        context.mkdir()
+
+        finished = shutdown_compose(MagicMock(), context_dir=context)
+
+        assert finished is True
+        assert context.exists()
+
+    def test_a_down_that_outlives_its_wait_removes_its_context_when_it_ends(
+        self, tmp_path: Path
+    ) -> None:
+        """The context holds the stack's compose file, which for a stack with a
+        runner carries the credentials payload: kept while the ``down`` still
+        needs it, it must not outlive that ``down``."""
+        release = threading.Event()
+        compose = MagicMock()
+        compose.stop.side_effect = lambda **_: release.wait(30)
+        context = tmp_path / "context"
+        context.mkdir()
+
+        finished = shutdown_compose(compose, context_dir=context, timeout_s=0.2)
+        kept_while_running = context.exists()
+        release.set()
+
+        assert finished is False
+        assert kept_while_running
+        assert _gone_within(context, 10)
+
+
+def _gone_within(path: Path, seconds: float) -> bool:
+    """Whether *path* disappears within *seconds* — a ``down`` thread removes it."""
+    deadline = time.monotonic() + seconds
+    while path.exists():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
 
 class TestComposeContainerToSnapshot:
     """Map ``ComposeContainer`` → ``ContainerSnapshot`` — the shape the
@@ -602,7 +643,7 @@ class TestCleanupPartialMaterialisation:
         compose.stop.assert_called_once_with(down=True)
         assert not d.exists()
 
-    def test_a_down_still_running_keeps_the_temp_dir(
+    def test_a_down_still_running_keeps_the_temp_dir_until_it_ends(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The temp dir is the compose context of the ``down`` still running."""
@@ -619,6 +660,7 @@ class TestCleanupPartialMaterialisation:
             assert d.exists()
         finally:
             release.set()
+        assert _gone_within(d, 10)
 
     def test_missing_temp_dir_does_not_raise(self, tmp_path: Path) -> None:
         """Teardown is idempotent — a temp dir already removed
