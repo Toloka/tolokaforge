@@ -13,10 +13,6 @@ from typing import Any
 import yaml
 
 CONTAINER_LOGS_DIR = "/logs"
-DEFAULT_CPUS = 2
-"""``${CPUS}`` for a task that declares no ``[environment].cpus``; it caps nothing."""
-DEFAULT_MEMORY_MB = 4096
-"""``${MEMORY}`` in MiB for a task that declares no ``[environment].memory_mb``; it caps nothing."""
 """The harness log tree inside a trial container.
 
 The value a terminal-bench pack authors against as ``T_BENCH_CONTAINER_LOGS_PATH``.
@@ -26,6 +22,11 @@ the verifier scores by out of the agent's filesystem. A task's own paths never
 name it — see :func:`_parse_artifacts`."""
 
 _CONTAINER_LOGS_ROOT = PurePosixPath(CONTAINER_LOGS_DIR)
+
+DEFAULT_CPUS = 2
+"""``${CPUS}`` for a task that declares no ``[environment].cpus``; it caps nothing."""
+DEFAULT_MEMORY_MB = 4096
+"""``${MEMORY}`` in MiB for a task that declares no ``[environment].memory_mb``; it caps nothing."""
 
 
 class TaskShape(Enum):
