@@ -230,7 +230,11 @@ class ModelConfig(_RefusesUndeclaredKeys):
             )
         if isinstance(value, Mapping):
             refuse_undeclared_keys(value, _REASONING_FIELDS, owner=ReasoningConfig.__name__)
-            return ReasoningConfig(**value)
+            # Hand pydantic the mapping, not a finished instance: it builds the
+            # frozen dataclass itself and so enforces the Literal on every field.
+            # Constructing it here is a plain dataclass call, which pydantic then
+            # accepts as-is -- an unknown effort reached the provider verbatim.
+            return dict(value)
         raise TypeError(
             f"`reasoning:` must be ReasoningConfig | dict | None, got {type(value).__name__}"
         )

@@ -61,7 +61,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Final, Literal, TypeAlias, get_args
 
-from tolokaforge.core.llm.reasoning import ReasoningConfig
+from tolokaforge.core.llm.reasoning import ReasoningConfig, ReasoningEffort
 
 __all__ = [
     "ParamsPolicy",
@@ -540,7 +540,7 @@ class GenerationParams(ParamsPolicy):
                 for (param, v), rule in self._param_value_rules.items()
                 if param == "reasoning_effort" and rule.action == RuleAction.REJECT
             }
-            supported = tuple(e for e in ("low", "medium", "high", "xhigh") if e not in refused)
+            supported = tuple(e for e in get_args(ReasoningEffort) if e not in refused)
             evidence = self.rule_evidence("reasoning_effort", effort)
             raise ValueError(
                 f"ReasoningConfig(effort_hint={effort!r}) is declared "

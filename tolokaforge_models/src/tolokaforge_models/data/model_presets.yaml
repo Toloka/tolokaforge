@@ -1231,6 +1231,22 @@ presets:
     # for the failure surface the routing closes.
     schema_sanitizer: gemini
     response_policy: array_dict_map
+    params:
+      # Gemini tops out at ``high``. ``xhigh`` and ``max`` are OpenAI tiers;
+      # the Gemini API refuses both, and without a rule the engine would send
+      # them and let the trial die at the provider.
+      param_value_rules:
+        reasoning_effort:
+          xhigh:
+            action: reject
+            evidence: >-
+              Gemini API refuses xhigh; high is its top tier. Probed
+              2026-12-11 on gemini/gemini-4-carbon.
+          max:
+            action: reject
+            evidence: >-
+              Gemini API refuses max; high is its top tier. Probed
+              2026-12-11 on gemini/gemini-4-carbon.
 
   # ---- Arena lineup refresh (2026-06) ----------------------------------
   # GPT-OSS 120B (OpenAI open-weights via OpenRouter) — NOT the GPT-5 API

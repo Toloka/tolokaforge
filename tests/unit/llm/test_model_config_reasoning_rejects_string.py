@@ -1,8 +1,8 @@
-"""Regression guard — ``ModelConfig(reasoning="medium")`` must raise.
+"""What ``ModelConfig.reasoning`` accepts, and what it refuses.
 
-Stage 0 migration rejects the legacy bare-string form for
-:class:`~tolokaforge.core.models.ModelConfig.reasoning`. See plan § Stage 0
-(``ReasoningConfig`` loader) and :mod:`docs/CONFIG.md`.
+The bare-string form is refused with a migration pointer, and the struct
+form's declared vocabulary is enforced on the way in. See
+:mod:`docs/CONFIG.md` § reasoning.
 """
 
 from __future__ import annotations
@@ -66,3 +66,52 @@ class TestMessageRejectsBareStringReasoning:
         )
         assert msg.reasoning is not None
         assert msg.reasoning.blocks[0].text == "step 1"
+
+
+class TestReasoningVocabularyIsEnforced:
+    """A level outside the ladder is refused at config load.
+
+    ``ReasoningConfig`` is a stdlib dataclass, so its ``Literal`` annotations
+    only bind when pydantic builds it. Constructing it inside the validator
+    instead hands pydantic a finished instance, which it accepts unchecked —
+    a misspelled effort then travels to the provider as written and the run
+    dies mid-trial on a value nobody can see in the config.
+    """
+
+    @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+    def test_every_declared_level_parses(self, effort: str) -> None:
+        cfg = ModelConfig(
+            provider="openai",
+            name="gpt-6.2-astra",
+            reasoning={"mode": "adaptive", "effort_hint": effort},
+        )
+        assert cfg.reasoning.effort_hint == effort
+
+    def test_an_undeclared_level_is_refused_and_the_ladder_is_named(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            ModelConfig(
+                provider="openai",
+                name="gpt-6.2-astra",
+                reasoning={"mode": "adaptive", "effort_hint": "maxx"},
+            )
+        message = str(exc_info.value)
+        assert "'max'" in message, "the error has to show what was meant instead"
+        assert "'xhigh'" in message
+
+    def test_an_undeclared_mode_is_refused_too(self) -> None:
+        """The same hole covered every ``Literal`` on the struct, not just effort."""
+        with pytest.raises(ValidationError):
+            ModelConfig(
+                provider="openai",
+                name="gpt-6.2-astra",
+                reasoning={"mode": "adaptave", "effort_hint": "high"},
+            )
+
+    def test_the_parsed_struct_is_still_the_frozen_dataclass(self) -> None:
+        cfg = ModelConfig(
+            provider="openai",
+            name="gpt-6.2-astra",
+            reasoning={"mode": "adaptive", "effort_hint": "max"},
+        )
+        assert isinstance(cfg.reasoning, ReasoningConfig)
+        assert isinstance(hash(cfg.reasoning), int)

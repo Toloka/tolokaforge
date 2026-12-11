@@ -256,9 +256,15 @@ Schema:
 reasoning:
   mode: off | adaptive | budget       # default: off
   budget_tokens: <int>                 # honoured when mode=budget (Anthropic thinking)
-  effort_hint: low | medium | high     # provider-native effort string
+  effort_hint: low | medium | high | xhigh | max   # provider-native effort string
   display: visible | summary | omitted # default: visible
 ```
+
+`xhigh` and `max` are OpenAI tiers above `high`. A route that refuses a
+level declares it through `param_value_rules` and the run fails at config
+load naming the remaining choices and the evidence — the Gemini presets
+declare both, since `high` is Gemini's top tier. A level no route refuses
+is sent as asked.
 
 Examples:
 
