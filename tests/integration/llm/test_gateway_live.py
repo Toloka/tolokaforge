@@ -86,6 +86,12 @@ ENV_TEST_PROVIDER = "LLM_PROXY_INT_TEST_PROVIDER"
 # slug plus the exact OpenRouter provider name expected to serve it. Needs a
 # gateway that forwards openrouter/... routes AND an OPENROUTER_API_KEY for the
 # retroactive /generation lookup.
+# Optional reasoning-effort probe (skipped when unset). The effort to send;
+# ``LLM_PROXY_INT_TEST_EFFORT_MODEL`` overrides the route for it alone, so a
+# gateway whose default test route has no reasoning tier can still be used
+# for the rest of this file.
+ENV_TEST_EFFORT = "LLM_PROXY_INT_TEST_EFFORT"
+ENV_TEST_EFFORT_MODEL = "LLM_PROXY_INT_TEST_EFFORT_MODEL"
 ENV_TEST_PINNED_MODEL = "LLM_PROXY_INT_TEST_PINNED_MODEL"
 ENV_TEST_PINNED_PROVIDER = "LLM_PROXY_INT_TEST_PINNED_PROVIDER"
 SESSION_HEADER = "x-session-id"
@@ -202,7 +208,12 @@ def _gateway_secrets(ambient: SecretManager, base_url: str, gateway_key: str) ->
     return SecretManager([DictProvider(secrets)])
 
 
-def _test_model_config(provider: str, model: str, **extra: Any) -> ModelConfig:
+def _test_model_config(
+    provider: str,
+    model: str,
+    reasoning: ReasoningConfig | None = None,
+    **extra: Any,
+) -> ModelConfig:
     return ModelConfig(
         provider=provider,
         name=model,
@@ -212,7 +223,7 @@ def _test_model_config(provider: str, model: str, **extra: Any) -> ModelConfig:
         # truncated before emitting the call, which surfaces as an empty
         # response and reads like a gateway fault rather than a cap.
         max_tokens=256,
-        reasoning=ReasoningConfig(mode="off"),
+        reasoning=reasoning if reasoning is not None else ReasoningConfig(mode="off"),
         **extra,
     )
 
@@ -328,6 +339,83 @@ def test_a_session_header_rides_a_live_completion(gateway_client: LLMClient) -> 
         observation=observation,
     )
     assert result.text.strip(), "gateway returned empty text"
+
+
+def test_the_declared_effort_reaches_the_gateway(
+    ambient_secrets: SecretManager, gateway_key: str
+) -> None:
+    """A reasoning effort this engine declares is one a real gateway accepts.
+
+    Unit tests stop at the kwargs dict, so they cannot tell a level the engine
+    is willing to emit from one the route will actually serve. That gap is the
+    whole question for a newly added tier: ``max`` reads as valid everywhere in
+    this repo and is still a 400 if the deployment behind the gateway has never
+    heard of it.
+
+    Opt-in: set ``LLM_PROXY_INT_TEST_EFFORT`` (and, when the default test route
+    has no reasoning tier, ``LLM_PROXY_INT_TEST_EFFORT_MODEL``).
+    """
+    effort = _secret(ambient_secrets, ENV_TEST_EFFORT)
+    if not effort:
+        pytest.skip(f"{ENV_TEST_EFFORT} not set - skipping the reasoning-effort probe.")
+
+    model = _secret(ambient_secrets, ENV_TEST_EFFORT_MODEL) or _secret(
+        ambient_secrets, ENV_TEST_MODEL
+    )
+    if not model:
+        pytest.fail(
+            f"{ENV_TEST_EFFORT} is set but neither {ENV_TEST_EFFORT_MODEL} nor "
+            f"{ENV_TEST_MODEL} names a route to send it to."
+        )
+
+    base_url = _gateway_base_url(ambient_secrets)
+    if not base_url:
+        pytest.fail(f"{ENV_TEST_EFFORT} is set but no gateway base URL is.")
+
+    provider = _secret(ambient_secrets, ENV_TEST_PROVIDER) or "openai"
+
+    original = secrets_manager._default_manager
+    secrets_manager._default_manager = _gateway_secrets(ambient_secrets, base_url, gateway_key)
+    try:
+        client = LLMClient(
+            _test_model_config(
+                provider,
+                model,
+                reasoning=ReasoningConfig(mode="adaptive", effort_hint=effort),
+            )
+        )
+
+        # The engine's side of the contract: the level leaves here as asked.
+        # A preset that refuses it raises before this point, which is the
+        # engine-side ceiling and a separate, deliberate outcome.
+        kwargs = client._build_kwargs(
+            system="Be terse.",
+            messages=[Message(role=MessageRole.USER, content="ping")],
+            tools=None,
+            tool_choice=None,
+            temperature=None,
+            seed=None,
+            reasoning=None,
+            top_p=None,
+            max_tokens=None,
+        )
+        sent = kwargs.get("reasoning_effort") or kwargs.get("extra_body", {}).get(
+            "reasoning", {}
+        ).get("effort")
+        assert sent == effort, (
+            f"engine did not put {effort!r} on the wire for {model!r}; kwargs carried {sent!r}"
+        )
+
+        # The gateway's side: it serves the request rather than refusing the level.
+        result = client.generate(
+            system="Answer with a single word.",
+            messages=[Message(role=MessageRole.USER, content="Say OK")],
+        )
+    finally:
+        secrets_manager._default_manager = original
+
+    assert result.text.strip(), f"gateway returned empty text at effort {effort!r}"
+    assert result.usage.completion_tokens > 0, "no completion tokens reported"
 
 
 def test_pinned_provider_reaches_the_upstream(
