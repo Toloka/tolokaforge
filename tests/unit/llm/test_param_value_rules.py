@@ -157,8 +157,12 @@ class TestRejectPath:
 
 
 class TestDirectGeminiRoute:
-    """The direct ``gemini`` transport carries no ``reasoning_effort`` rule:
-    every level reaches the request alongside tools."""
+    """The direct ``gemini`` transport sends every level Gemini has.
+
+    ``high`` is its top tier; ``xhigh`` and ``max`` are OpenAI tiers the
+    Gemini API refuses, and the preset declares both (see the refusal test
+    below). Everything at or below ``high`` reaches the request alongside
+    tools."""
 
     @pytest.mark.parametrize("effort", ["low", "medium", "high"])
     def test_the_requested_effort_is_sent(self, effort: str) -> None:
@@ -181,6 +185,64 @@ class TestDirectGeminiRoute:
             max_tokens=None,
         )
         assert kwargs["reasoning_effort"] == effort
+
+    @pytest.mark.parametrize("effort", ["xhigh", "max"])
+    def test_a_level_gemini_has_no_tier_for_is_refused_before_the_request(
+        self, effort: str
+    ) -> None:
+        """The shipped preset refuses it here, not at the provider.
+
+        Sent as asked, the call costs a round trip and dies as an HTTP 400 the
+        agent reads as its own tool failing."""
+        client = LLMClient(
+            ModelConfig(
+                provider="gemini",
+                name="gemini/gemini-4-carbon",
+                reasoning=ReasoningConfig(mode="adaptive", effort_hint=effort),
+            )
+        )
+        with pytest.raises(ValueError) as excinfo:
+            client._build_kwargs(
+                system=None,
+                messages=[],
+                tools=None,
+                tool_choice=None,
+                temperature=None,
+                seed=None,
+                reasoning=None,
+                top_p=None,
+                max_tokens=None,
+            )
+        message = str(excinfo.value)
+        assert "2026-12-11" in message, "the operator needs the probe date to re-check it"
+        assert "gemini-4-carbon" in message
+        assert "'high'" in message.split("Use one of")[1]
+
+
+class TestMaxEffortOnTheOpenAILine:
+    """``max`` is a real level, and an unruled route sends it as asked."""
+
+    @pytest.mark.parametrize("name", ["gpt-6.2-astra", "flex/gpt-6.2-astra", "openai/gpt-6.1-sol"])
+    def test_max_reaches_the_request(self, name: str) -> None:
+        client = LLMClient(
+            ModelConfig(
+                provider="openai",
+                name=name,
+                reasoning=ReasoningConfig(mode="adaptive", effort_hint="max"),
+            )
+        )
+        kwargs = client._build_kwargs(
+            system=None,
+            messages=[],
+            tools=None,
+            tool_choice=None,
+            temperature=None,
+            seed=None,
+            reasoning=None,
+            top_p=None,
+            max_tokens=None,
+        )
+        assert kwargs["reasoning_effort"] == "max"
 
 
 class TestLayering:

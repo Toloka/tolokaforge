@@ -16,6 +16,7 @@ from typing import Literal
 
 __all__ = [
     "ReasoningMode",
+    "ReasoningEffort",
     "ReasoningConfig",
     "ReasoningBlock",
     "StructuredReasoning",
@@ -33,6 +34,12 @@ ReasoningMode = Literal["off", "adaptive", "budget"]
 #:   block carries ``{type:"reasoning.text", text, signature, format}``.
 ReasoningTransport = Literal["anthropic_native", "openrouter"]
 
+#: The effort ladder ``mode="adaptive"`` sends as a provider-native hint.
+#: Held in one place because the rejection path in ``params_policy`` names
+#: the remaining choices from it, and the JSON contract schema derives its
+#: enum from it.
+ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
+
 
 @dataclass(frozen=True)
 class ReasoningConfig:
@@ -41,17 +48,21 @@ class ReasoningConfig:
     ``mode``:
       - ``off``       — never request reasoning
       - ``adaptive``  — send provider-native effort hint
-                        (``low|medium|high|xhigh``; OpenAI GPT-5+ documents
-                        ``xhigh`` as a distinct tier above ``high`` for
-                        long-rollout agentic / deep-research tasks — see
-                        https://developers.openai.com/api/docs/guides/reasoning)
+                        (``low|medium|high|xhigh|max``; OpenAI GPT-5+
+                        documents ``xhigh`` as a distinct tier above
+                        ``high`` for long-rollout agentic / deep-research
+                        tasks, and ``max`` above that — see
+                        https://developers.openai.com/api/docs/guides/reasoning.
+                        A route that refuses a level declares it through
+                        ``param_value_rules``; an undeclared level is sent
+                        as asked.)
       - ``budget``    — request a concrete ``budget_tokens`` budget
                         (Anthropic canonical ``thinking`` kwarg)
     """
 
     mode: ReasoningMode = "off"
     budget_tokens: int | None = None
-    effort_hint: Literal["low", "medium", "high", "xhigh"] | None = None
+    effort_hint: ReasoningEffort | None = None
     display: Literal["visible", "summary", "omitted"] = "visible"
 
 
