@@ -1,0 +1,192 @@
+name: Reasoning effort probe
+
+# Sends ONE reasoning-effort level through the LiteLLM gateway and reports what
+# came back. Manual only.
+#
+# Why it exists: a newly added effort tier reads as valid everywhere in this repo
+# -- it is in the `ReasoningEffort` Literal, it survives config load, the engine
+# emits it -- and is still an HTTP 400 if the deployment behind the gateway has
+# never heard of it. No unit or canonical lane can answer that, because all of
+# them stop at the kwargs dict. This is the smallest thing that can.
+#
+# Spend: `LLM_PROXY_INT_TEST_API_KEY`, the credential dedicated to integration
+# testing, NEVER a production gateway key. The fixture in test_gateway_live.py
+# installs it over `LLM_PROXY_API_KEY` for the test's duration, so an ambient
+# production key cannot be charged. Two calls, 256 output tokens each.
+#
+# This workflow reads. It never merges, pushes, tags, releases, comments or
+# labels, and it touches no shared repository variable -- the route and the
+# effort are inputs, so probing a different pair never changes what any other
+# lane tests.
+
+on:
+  workflow_dispatch:
+    inputs:
+      effort:
+        description: "Effort level to send"
+        type: choice
+        default: "max"
+        options: ["max", "xhigh", "high", "medium", "low"]
+      model:
+        description: >-
+          Gateway route name, as the gateway itself names it (see the route
+          listing in the job log). Empty uses the LLM_PROXY_INT_TEST_MODEL
+          repository variable.
+        type: string
+        default: ""
+      provider:
+        description: "Provider whose litellm transport carries the request"
+        type: string
+        default: "openai"
+      list_routes:
+        description: "List the gateway's routes first (free; no model call)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ github.token }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          # Must stay within [tool.uv] required-version in pyproject.toml, and in
+          # step with the pin in ci.yml.
+          version: "0.9.5"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python (pinned in .python-version)
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync --dev --locked
+
+      - name: List the gateway's routes
+        if: inputs.list_routes
+        env:
+          BASE_URL: ${{ secrets.ARENA_AUTOMATION_LLM_PROXY_BASE_URL }}
+          API_KEY: ${{ secrets.LLM_PROXY_INT_TEST_API_KEY }}
+        # Answers "is this model even served here?" before anything is billed. A
+        # gateway that refuses the listing is not a failure: the probe below is
+        # the real check, and some deployments do not expose /models.
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_URL" ] || [ -z "$API_KEY" ]; then
+            echo "::warning::no gateway base URL or int-test key; skipping the route listing"
+            exit 0
+          fi
+          curl -sS --max-time 30 -H "Authorization: Bearer $API_KEY" \
+            "${BASE_URL%/}/models" \
+            | jq -r '.data[]?.id // empty' | sort > routes.txt || true
+          if [ -s routes.txt ]; then
+            echo "### Gateway routes ($(wc -l < routes.txt))" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat routes.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::gateway returned no route listing"
+          fi
+
+      - name: Create .env (gateway on the integration-test budget)
+        # printf from an env var, never echo-interpolation, so a value holding
+        # shell metacharacters cannot be command-substituted.
+        env:
+          INT_TEST_KEY: ${{ secrets.LLM_PROXY_INT_TEST_API_KEY }}
+          BASE_URL: ${{ secrets.ARENA_AUTOMATION_LLM_PROXY_BASE_URL }}
+          # A VARIABLE, not a secret. Its ${secret:...} references stay literal
+          # here and are resolved by the SecretManager from the job env below.
+          PROXY_HEADERS: ${{ vars.LLM_PROXY_HEADERS }}
+          REQUEST_ID_HEADER: ${{ vars.LLM_PROXY_REQUEST_ID_HEADER }}
+          ROUTE_INPUT: ${{ inputs.model }}
+          ROUTE_FALLBACK: ${{ vars.LLM_PROXY_INT_TEST_MODEL }}
+          EFFORT: ${{ inputs.effort }}
+          PROVIDER: ${{ inputs.provider }}
+        run: |
+          set -euo pipefail
+          if [ -z "$INT_TEST_KEY" ]; then
+            echo "::error title=LLM_PROXY_INT_TEST_API_KEY missing::the probe has no budget to run on"
+            exit 1
+          fi
+          if [ -z "$BASE_URL" ]; then
+            echo "::error title=no gateway base URL::set ARENA_AUTOMATION_LLM_PROXY_BASE_URL"
+            exit 1
+          fi
+          ROUTE="${ROUTE_INPUT:-$ROUTE_FALLBACK}"
+          if [ -z "$ROUTE" ]; then
+            echo "::error title=no route::pass the 'model' input, or set the LLM_PROXY_INT_TEST_MODEL variable"
+            exit 1
+          fi
+
+          printf '%s\n' "LLM_PROXY_INT_TEST_API_KEY=$INT_TEST_KEY"   > .env
+          printf '%s\n' "LLM_PROXY_INT_TEST_BASE_URL=$BASE_URL"     >> .env
+          printf '%s\n' "LLM_PROXY_INT_TEST_PROVIDER=$PROVIDER"     >> .env
+          printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT=$EFFORT"         >> .env
+          # The effort probe's own route. The rest of test_gateway_live.py keeps
+          # using LLM_PROXY_INT_TEST_MODEL, so a route with no reasoning tier
+          # does not take the whole file down with it.
+          printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT_MODEL=$ROUTE"    >> .env
+          printf '%s\n' "LLM_PROXY_INT_TEST_MODEL=${ROUTE_FALLBACK:-$ROUTE}" >> .env
+
+          if [ -n "$PROXY_HEADERS" ]; then
+            # jq compacts because the dotenv parser drops a line whose unquoted
+            # value has whitespace; it cannot help a space or '#' inside a name
+            # or value, so refuse rather than run unattributed.
+            PROXY_HEADERS="$(jq -ce . <<<"$PROXY_HEADERS")"
+            case "$PROXY_HEADERS" in
+              *[[:space:]\#]*)
+                echo "::error title=LLM_PROXY_HEADERS not representable in .env::a header name or value contains whitespace or '#'"
+                exit 1
+                ;;
+            esac
+            printf '%s\n' "LLM_PROXY_HEADERS=$PROXY_HEADERS" >> .env
+          fi
+          if [ -n "$REQUEST_ID_HEADER" ]; then
+            printf '%s\n' "LLM_PROXY_REQUEST_ID_HEADER=$REQUEST_ID_HEADER" >> .env
+          fi
+
+          echo "probing effort '$EFFORT' on route '$ROUTE' (provider '$PROVIDER')"
+
+      - name: Probe the effort through the gateway
+        env:
+          # Gateway admission headers. Referenced as ${secret:...} from
+          # LLM_PROXY_HEADERS and resolved from this environment, so they stay
+          # out of .env and out of any artifact.
+          LLM_PROXY_SUNDAY_ORDER_ID: ${{ secrets.LLM_PROXY_SUNDAY_ORDER_ID }}
+          LLM_PROXY_GATEWAY_RUNNER_KEY: ${{ secrets.LLM_PROXY_GATEWAY_RUNNER_KEY }}
+        run: |
+          set -euo pipefail
+          uv run pytest tests/integration/llm/test_gateway_live.py \
+            -k the_declared_effort_reaches_the_gateway \
+            -v --tb=short -p no:cacheprovider
+
+      - name: Summary
+        if: always()
+        env:
+          EFFORT: ${{ inputs.effort }}
+          ROUTE_INPUT: ${{ inputs.model }}
+          ROUTE_FALLBACK: ${{ vars.LLM_PROXY_INT_TEST_MODEL }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Effort probe"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| effort | \`$EFFORT\` |"
+            echo "| route | \`${ROUTE_INPUT:-$ROUTE_FALLBACK}\` |"
+            echo "| outcome | $OUTCOME |"
+            echo ""
+            echo "A skip means the probe did not run; a pass means the engine put"
+            echo "the level on the wire AND the gateway served the request."
+          } >> "$GITHUB_STEP_SUMMARY"
