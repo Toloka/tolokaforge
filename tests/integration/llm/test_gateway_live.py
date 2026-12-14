@@ -212,7 +212,8 @@ def _gateway_secrets(ambient: SecretManager, base_url: str, gateway_key: str) ->
             # Carry the names the headers reference, not their values. The proxy
             # expands each header value after parsing the JSON, so substituting
             # into the raw string here would let a resolved value containing a
-            # quote reshape the object, and would expand every reference twice.
+            # double quote reshape the object -- adding or dropping headers --
+            # before the proxy ever parsed it.
             for name in iter_secret_refs(value):
                 referenced = _secret(ambient, name)
                 if referenced:
