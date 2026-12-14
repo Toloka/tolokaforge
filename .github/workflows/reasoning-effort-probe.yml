@@ -86,8 +86,8 @@ jobs:
             exit 0
           fi
           curl -sS --max-time 30 -H "Authorization: Bearer $API_KEY" \
-            "${BASE_URL%/}/models" \
-            | jq -r '.data[]?.id // empty' | sort > routes.txt || true
+            "${BASE_URL%/}/models" > raw.txt || true
+          jq -r '.data[]?.id // empty' < raw.txt 2>/dev/null | sort > routes.txt || true
           if [ -s routes.txt ]; then
             echo "### Gateway routes ($(wc -l < routes.txt))" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -95,6 +95,7 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::gateway returned no route listing"
+            head -c 300 raw.txt 2>/dev/null || true
           fi
 
       - name: Create .env (gateway on the integration-test budget)
@@ -163,11 +164,15 @@ jobs:
           # out of .env and out of any artifact.
           LLM_PROXY_SUNDAY_ORDER_ID: ${{ secrets.LLM_PROXY_SUNDAY_ORDER_ID }}
           LLM_PROXY_GATEWAY_RUNNER_KEY: ${{ secrets.LLM_PROXY_GATEWAY_RUNNER_KEY }}
+          # tests/conftest.py gates `requires_api` on an API key being in the
+          # PROCESS environment. The .env above reaches the SecretManager but
+          # not os.environ, so without this the probe silently skips.
+          LLM_PROXY_INT_TEST_API_KEY: ${{ secrets.LLM_PROXY_INT_TEST_API_KEY }}
         run: |
           set -euo pipefail
           uv run pytest tests/integration/llm/test_gateway_live.py \
             -k the_declared_effort_reaches_the_gateway \
-            -v --tb=short -p no:cacheprovider
+            -v -rs --tb=short -p no:cacheprovider
 
       - name: Summary
         if: always()

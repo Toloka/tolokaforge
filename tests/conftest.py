@@ -156,7 +156,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_collection_modifyitems(config, items):
     """Auto-skip tests marked with @pytest.mark.requires_api when no API keys are set."""
-    api_keys = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY")
+    api_keys = (
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        # The gateway lane bills to its own credential and never needs a
+        # provider key. Leaving it out skipped every live gateway test
+        # while the suite still reported green.
+        "LLM_PROXY_INT_TEST_API_KEY",
+    )
     has_api_key = any(os.environ.get(k) for k in api_keys)
     if has_api_key:
         return
