@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## v0.34.12 (2026-12-14)
+
+### BREAKING CHANGE
+
+- a `reasoning:` block whose `mode`, `effort_hint` or
+`display` is not a declared value now fails at config load. Such a
+config was previously accepted and its value forwarded to the provider
+verbatim.
+- a `reasoning:` block carrying a wrongly-typed value now
+fails at config load. `budget_tokens: "4000"` was stored as the string
+`'4000'` and reached the provider as `thinking={"type": "enabled",
+"budget_tokens": "4000"}`; it is now read as the int `4000`, and a value
+that is not a number is refused. A non-string `mode`, `effort_hint` or
+`display` — `mode: 5` — was accepted and forwarded verbatim; it is now
+refused.
+
+### Fix
+
+- **llm**: add `max` reasoning effort and enforce the effort vocabulary (#2037)
+
 ## v0.34.11 (2026-11-24)
 
 ### BREAKING CHANGE
