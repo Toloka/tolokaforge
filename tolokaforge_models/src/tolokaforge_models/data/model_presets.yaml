@@ -1083,12 +1083,12 @@ presets:
             action: reject
             evidence: >-
               Gemini API refuses xhigh; high is its top tier. Probed
-              2026-12-11 on gemini/gemini-4-carbon.
+              2026-12-11 on gemini/gemini-4-carbon
           max:
             action: reject
             evidence: >-
               Gemini API refuses max; high is its top tier. Probed
-              2026-12-11 on gemini/gemini-4-carbon.
+              2026-12-11 on gemini/gemini-4-carbon
 
   # Gemini 3.6 Flash - same two Flash-observed schema-loss fixes as its 3.5
   # sibling above, routed through the SAME ``gemini_recursive`` +

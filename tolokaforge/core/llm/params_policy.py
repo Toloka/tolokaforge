@@ -67,6 +67,7 @@ __all__ = [
     "ParamsPolicy",
     "ParamPolicy",  # noqa: F822 — resolved via module-level __getattr__ shim
     "GenerationParams",
+    "ParamValueRefusedError",
     # Named in docs/LLM_LAYER.md as the operator-facing contract, so exported
     # rather than left as module internals a reader cannot import.
     "RULABLE_PARAMS",
@@ -80,6 +81,18 @@ logger = logging.getLogger(__name__)
 SamplingParam: TypeAlias = Literal["temperature", "top_p", "top_k"]
 
 _SAMPLING_KEYS: tuple[SamplingParam, ...] = get_args(SamplingParam)
+
+
+class ParamValueRefusedError(ValueError):
+    """A ``param_value_rules`` ``reject`` refused the value the caller asked for.
+
+    Its own type because the outer retry controller in
+    :meth:`LLMClient.generate` keys off the exception class: the refusal is
+    decided from the preset in-process, before any request is sent, so every
+    attempt refuses identically and a backoff ladder only burns wall clock.
+    Subclasses :class:`ValueError` so a caller catching the broader type still
+    catches it.
+    """
 
 
 class ParamsPolicy(ABC):
@@ -542,7 +555,7 @@ class GenerationParams(ParamsPolicy):
             }
             supported = tuple(e for e in get_args(ReasoningEffort) if e not in refused)
             evidence = self.rule_evidence("reasoning_effort", effort)
-            raise ValueError(
+            raise ParamValueRefusedError(
                 f"ReasoningConfig(effort_hint={effort!r}) is declared "
                 f"unsupported for this provider+model combination "
                 f"(refused: {sorted(refused)}). Evidence: {evidence}. "

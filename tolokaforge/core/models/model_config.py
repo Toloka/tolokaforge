@@ -229,8 +229,7 @@ class ModelConfig(_RefusesUndeclaredKeys):
         # Hand pydantic a mapping rather than a finished instance: pydantic
         # accepts an already-built stdlib dataclass without revalidating it, so
         # the Literal on each field only binds when pydantic does the
-        # construction. A `ReasoningConfig` assembled elsewhere otherwise
-        # carries whatever `effort_hint` it was given straight to the provider.
+        # construction.
         if isinstance(value, ReasoningConfig):
             return dataclasses.asdict(value)
         if isinstance(value, Mapping):

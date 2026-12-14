@@ -63,7 +63,7 @@ from tolokaforge.core.llm.openrouter_headers import (
     configure_openrouter_default_headers,
     is_openrouter_provider,
 )
-from tolokaforge.core.llm.params_policy import RuleAction
+from tolokaforge.core.llm.params_policy import ParamValueRefusedError, RuleAction
 from tolokaforge.core.llm.presets import build_capabilities, resolve_effective_preset
 from tolokaforge.core.llm.prompt_policy import detect_dict_maps
 from tolokaforge.core.llm.providers import (
@@ -412,6 +412,7 @@ _NON_RETRIED_EXCEPTIONS: tuple[type[BaseException], ...] = (
     LLMApiTimeoutError,
     openai.AuthenticationError,
     litellm.UnsupportedParamsError,
+    ParamValueRefusedError,
 )
 
 
@@ -431,6 +432,8 @@ def _should_retry_exception(exc: BaseException) -> bool:
     - :class:`litellm.UnsupportedParamsError` — litellm refuses the parameter
       set in-process, before any request is sent, so every attempt is refused
       identically.
+    - :class:`ParamValueRefusedError` — a ``param_value_rules`` ``reject``
+      refuses the value from the preset, on the same in-process terms.
 
     The chain is walked because ``_call_with_key_rotation`` wraps every
     provider error in a ``RuntimeError``, so the outer controller never sees
@@ -2210,7 +2213,7 @@ class LLMClient:
             policy = self.capabilities.params_policy
             action = policy.rule_for("tool_choice", tool_choice)
             if action == RuleAction.REJECT and tool_choice:
-                raise ValueError(
+                raise ParamValueRefusedError(
                     f"tool_choice={tool_choice!r} is declared unusable for this "
                     f"provider+model combination. Evidence: "
                     f"{policy.rule_evidence('tool_choice', tool_choice)}. Pass a "
@@ -2240,7 +2243,7 @@ class LLMClient:
                 p_value = "true" if parallel_tool_calls else "false"
                 p_action = policy.rule_for("parallel_tool_calls", p_value)
                 if p_action == RuleAction.REJECT:
-                    raise ValueError(
+                    raise ParamValueRefusedError(
                         f"parallel_tool_calls={parallel_tool_calls!r} is declared "
                         f"unusable for this provider+model combination. Evidence: "
                         f"{policy.rule_evidence('parallel_tool_calls', p_value)}. "

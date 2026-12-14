@@ -19,7 +19,7 @@ import yaml
 
 from tolokaforge.core.llm import presets
 from tolokaforge.core.llm.client import LLMClient
-from tolokaforge.core.llm.params_policy import GenerationParams
+from tolokaforge.core.llm.params_policy import GenerationParams, ParamValueRefusedError
 from tolokaforge.core.llm.presets import build_capabilities
 from tolokaforge.core.llm.reasoning import ReasoningConfig
 from tolokaforge.core.models import ModelConfig
@@ -126,7 +126,7 @@ class TestRejectPath:
             param_value_rules=_rules("reasoning_effort", "medium", "reject", "litellm#19403")
         )
         kwargs: dict = {}
-        with pytest.raises(ValueError) as excinfo:
+        with pytest.raises(ParamValueRefusedError) as excinfo:
             policy.adapt(
                 kwargs,
                 config_temperature=None,
@@ -139,6 +139,7 @@ class TestRejectPath:
         message = str(excinfo.value)
         assert "litellm#19403" in message, "the evidence must reach the operator, not just the log"
         assert "'low'" in message and "'high'" in message
+        assert "Use one of" in message
         assert "'medium'" not in message.split("Use one of")[1]
 
     def test_a_permitted_level_still_emits(self) -> None:
@@ -228,7 +229,7 @@ class TestDirectGeminiRoute:
                 reasoning=ReasoningConfig(mode="adaptive", effort_hint=effort),
             )
         )
-        with pytest.raises(ValueError) as excinfo:
+        with pytest.raises(ParamValueRefusedError) as excinfo:
             client._build_kwargs(
                 system=None,
                 messages=[],
@@ -241,8 +242,13 @@ class TestDirectGeminiRoute:
                 max_tokens=None,
             )
         message = str(excinfo.value)
-        assert "2026-12-11" in message, "the operator needs the probe date to re-check it"
         assert f"effort_hint={effort!r}" in message
+        evidence = build_capabilities(model_name, provider="gemini").params_policy.rule_evidence(
+            "reasoning_effort", effort
+        )
+        assert evidence, f"{preset_name} refuses {effort!r} without saying why"
+        assert evidence in message, "the operator reads the preset's evidence, not a generic line"
+        assert "Use one of" in message
         assert "'high'" in message.split("Use one of")[1]
 
 
@@ -504,7 +510,7 @@ class TestThroughTheRealClient:
         assert "not directly comparable" in caplog.text
 
     def test_reject_raises_naming_the_evidence(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="declared unusable"):
+        with pytest.raises(ParamValueRefusedError, match="declared unusable"):
             self._kwargs(
                 tmp_path=tmp_path, rules=_rules("tool_choice", "auto", "reject", "the reason")
             )

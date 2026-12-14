@@ -260,6 +260,11 @@ reasoning:
   display: visible | summary | omitted # default: visible
 ```
 
+`reasoning:` is validated at config load: `mode`, `effort_hint` and `display`
+must be declared values, and every field must be its declared type — a quoted
+`budget_tokens` is read as the int it names, and a value that is not a number
+is refused.
+
 `xhigh` and `max` are OpenAI tiers above `high`. A route that refuses a
 level declares it through `param_value_rules`, and the first model call
 refuses to build the request, naming the remaining choices and the

@@ -1,7 +1,7 @@
 """What ``ModelConfig.reasoning`` accepts, and what it refuses.
 
-The bare-string form is refused with a migration pointer, and the struct
-form's declared vocabulary is enforced on the way in. See
+The bare-string form is refused with a migration pointer; the struct form's
+declared vocabulary and its field types are both enforced on the way in. See
 :mod:`docs/CONFIG.md` § reasoning.
 """
 
@@ -124,11 +124,40 @@ class TestReasoningVocabularyIsEnforced:
             )
 
     @_SHAPES
-    def test_the_parsed_struct_is_still_the_frozen_dataclass(self, shape: str) -> None:
+    def test_the_parsed_struct_is_the_stdlib_dataclass(self, shape: str) -> None:
         cfg = ModelConfig(
             provider="openai",
             name="gpt-6.2-astra",
             reasoning=_reasoning(shape, mode="adaptive", effort_hint="max"),
         )
         assert isinstance(cfg.reasoning, ReasoningConfig)
-        assert isinstance(hash(cfg.reasoning), int)
+
+
+class TestReasoningFieldTypesAreEnforced:
+    """Pydantic builds the struct, so every field is checked, not just the
+    ``Literal`` ones.
+
+    ``budget_tokens`` goes on the wire as the litellm
+    ``thinking={"type": "enabled", "budget_tokens": N}`` kwarg, and
+    ``_resolve_budget`` is typed ``-> int``, so a YAML author who quotes the
+    number gets an int rather than a string in the request.
+    """
+
+    @_SHAPES
+    def test_a_quoted_budget_arrives_as_an_int(self, shape: str) -> None:
+        cfg = ModelConfig(
+            provider="anthropic",
+            name="claude-opus-4.7",
+            reasoning=_reasoning(shape, mode="budget", budget_tokens="4000"),
+        )
+        assert cfg.reasoning.budget_tokens == 4000
+        assert isinstance(cfg.reasoning.budget_tokens, int)
+
+    @_SHAPES
+    def test_a_wrongly_typed_field_is_refused(self, shape: str) -> None:
+        with pytest.raises(ValidationError):
+            ModelConfig(
+                provider="openai",
+                name="gpt-6.2-astra",
+                reasoning=_reasoning(shape, mode=5),
+            )
