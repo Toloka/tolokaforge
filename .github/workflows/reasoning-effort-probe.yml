@@ -174,10 +174,6 @@ jobs:
           # out of .env and out of any artifact.
           LLM_PROXY_SUNDAY_ORDER_ID: ${{ secrets.LLM_PROXY_SUNDAY_ORDER_ID }}
           LLM_PROXY_GATEWAY_RUNNER_KEY: ${{ secrets.LLM_PROXY_GATEWAY_RUNNER_KEY }}
-          # tests/conftest.py gates `requires_api` on an API key being in the
-          # PROCESS environment. The .env above reaches the SecretManager but
-          # not os.environ, so without this the probe silently skips.
-          LLM_PROXY_INT_TEST_API_KEY: ${{ secrets.LLM_PROXY_INT_TEST_API_KEY }}
         run: |
           set -euo pipefail
           uv run pytest tests/integration/llm/test_gateway_live.py \

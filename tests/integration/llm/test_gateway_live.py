@@ -75,9 +75,9 @@ from tolokaforge.core.models import Message, MessageRole, ModelConfig
 from tolokaforge.core.run_display_events import _NULL_EVENTS, LLMCallObservation
 from tolokaforge.secrets import DictProvider, SecretManager, get_default
 from tolokaforge.secrets import manager as secrets_manager
-from tolokaforge.secrets.expand import expand_secret_refs
+from tolokaforge.secrets.expand import iter_secret_refs
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_api]
+pytestmark = [pytest.mark.integration]
 
 ENV_TEST_API_KEY = "LLM_PROXY_INT_TEST_API_KEY"
 ENV_TEST_MODEL = "LLM_PROXY_INT_TEST_MODEL"
@@ -207,11 +207,14 @@ def _gateway_secrets(ambient: SecretManager, base_url: str, gateway_key: str) ->
         if not value:
             continue
         if passthrough == ENV_HEADERS:
-            # The headers may name other secrets as ${secret:NAME}. This manager
-            # carries the gateway transport only, so those names are not in it
-            # and would be unresolvable later. Resolve them here, against the
-            # ambient manager that does hold them.
-            value = expand_secret_refs(value, ambient, where=f"{ENV_HEADERS} (gateway test)")
+            # Carry the names the headers reference, not their values. The proxy
+            # expands each header value after parsing the JSON, so substituting
+            # into the raw string here would let a resolved value containing a
+            # quote reshape the object, and would expand every reference twice.
+            for name in iter_secret_refs(value):
+                referenced = _secret(ambient, name)
+                if referenced:
+                    secrets[name] = referenced
         secrets[passthrough] = value
     return SecretManager([DictProvider(secrets)])
 
