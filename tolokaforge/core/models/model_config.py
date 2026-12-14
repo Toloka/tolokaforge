@@ -221,19 +221,20 @@ class ModelConfig(_RefusesUndeclaredKeys):
     def _validate_reasoning(cls, value: Any) -> Any:
         if value is None:
             return ReasoningConfig()
-        if isinstance(value, ReasoningConfig):
-            return value
         if isinstance(value, str):
             raise ValueError(
                 f"`reasoning:` must be a struct ({{mode: ..., budget_tokens: ...}}), "
                 f"not the bare string {value!r}. See docs/CONFIG.md."
             )
+        # Hand pydantic a mapping rather than a finished instance: pydantic
+        # accepts an already-built stdlib dataclass without revalidating it, so
+        # the Literal on each field only binds when pydantic does the
+        # construction. A `ReasoningConfig` assembled elsewhere otherwise
+        # carries whatever `effort_hint` it was given straight to the provider.
+        if isinstance(value, ReasoningConfig):
+            return dataclasses.asdict(value)
         if isinstance(value, Mapping):
             refuse_undeclared_keys(value, _REASONING_FIELDS, owner=ReasoningConfig.__name__)
-            # Hand pydantic the mapping, not a finished instance: it builds the
-            # frozen dataclass itself and so enforces the Literal on every field.
-            # Constructing it here is a plain dataclass call, which pydantic then
-            # accepts as-is -- an unknown effort reached the provider verbatim.
             return dict(value)
         raise TypeError(
             f"`reasoning:` must be ReasoningConfig | dict | None, got {type(value).__name__}"

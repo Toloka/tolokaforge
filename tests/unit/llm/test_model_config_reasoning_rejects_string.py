@@ -7,6 +7,8 @@ form's declared vocabulary is enforced on the way in. See
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
@@ -38,10 +40,11 @@ class TestModelConfigRejectsBareStringReasoning:
         assert cfg.reasoning.mode == "adaptive"
         assert cfg.reasoning.effort_hint == "high"
 
-    def test_struct_instance_passes_through(self) -> None:
+    def test_struct_instance_is_accepted(self) -> None:
         r = ReasoningConfig(mode="budget", budget_tokens=8000)
         cfg = ModelConfig(provider="openrouter", name="foo/bar", reasoning=r)
-        assert cfg.reasoning is r
+        assert cfg.reasoning == r
+        assert isinstance(cfg.reasoning, ReasoningConfig)
 
 
 class TestMessageRejectsBareStringReasoning:
@@ -68,50 +71,64 @@ class TestMessageRejectsBareStringReasoning:
         assert msg.reasoning.blocks[0].text == "step 1"
 
 
+#: ``reasoning:`` reaches ``ModelConfig`` as a mapping from YAML and as a
+#: built struct from Python callers. Both shapes carry the same vocabulary,
+#: so every check below runs against both.
+_SHAPES = pytest.mark.parametrize("shape", ["dict", "instance"])
+
+
+def _reasoning(shape: str, **fields: Any) -> Any:
+    return dict(fields) if shape == "dict" else ReasoningConfig(**fields)
+
+
 class TestReasoningVocabularyIsEnforced:
     """A level outside the ladder is refused at config load.
 
     ``ReasoningConfig`` is a stdlib dataclass, so its ``Literal`` annotations
-    only bind when pydantic builds it. Constructing it inside the validator
-    instead hands pydantic a finished instance, which it accepts unchecked —
-    a misspelled effort then travels to the provider as written and the run
-    dies mid-trial on a value nobody can see in the config.
+    only bind when pydantic builds it. A finished instance — whoever built it —
+    is accepted unchecked, and a misspelled effort then travels to the provider
+    as written and the run dies mid-trial on a value nobody can see in the
+    config.
     """
 
+    @_SHAPES
     @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
-    def test_every_declared_level_parses(self, effort: str) -> None:
+    def test_every_declared_level_parses(self, effort: str, shape: str) -> None:
         cfg = ModelConfig(
             provider="openai",
             name="gpt-6.2-astra",
-            reasoning={"mode": "adaptive", "effort_hint": effort},
+            reasoning=_reasoning(shape, mode="adaptive", effort_hint=effort),
         )
         assert cfg.reasoning.effort_hint == effort
 
-    def test_an_undeclared_level_is_refused_and_the_ladder_is_named(self) -> None:
+    @_SHAPES
+    def test_an_undeclared_level_is_refused_and_the_ladder_is_named(self, shape: str) -> None:
         with pytest.raises(ValidationError) as exc_info:
             ModelConfig(
                 provider="openai",
                 name="gpt-6.2-astra",
-                reasoning={"mode": "adaptive", "effort_hint": "maxx"},
+                reasoning=_reasoning(shape, mode="adaptive", effort_hint="maxx"),
             )
         message = str(exc_info.value)
         assert "'max'" in message, "the error has to show what was meant instead"
         assert "'xhigh'" in message
 
-    def test_an_undeclared_mode_is_refused_too(self) -> None:
-        """The same hole covered every ``Literal`` on the struct, not just effort."""
+    @_SHAPES
+    def test_an_undeclared_mode_is_refused_too(self, shape: str) -> None:
+        """The same hole covers every ``Literal`` on the struct, not just effort."""
         with pytest.raises(ValidationError):
             ModelConfig(
                 provider="openai",
                 name="gpt-6.2-astra",
-                reasoning={"mode": "adaptave", "effort_hint": "high"},
+                reasoning=_reasoning(shape, mode="adaptave", effort_hint="high"),
             )
 
-    def test_the_parsed_struct_is_still_the_frozen_dataclass(self) -> None:
+    @_SHAPES
+    def test_the_parsed_struct_is_still_the_frozen_dataclass(self, shape: str) -> None:
         cfg = ModelConfig(
             provider="openai",
             name="gpt-6.2-astra",
-            reasoning={"mode": "adaptive", "effort_hint": "max"},
+            reasoning=_reasoning(shape, mode="adaptive", effort_hint="max"),
         )
         assert isinstance(cfg.reasoning, ReasoningConfig)
         assert isinstance(hash(cfg.reasoning), int)

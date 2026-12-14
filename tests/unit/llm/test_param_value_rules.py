@@ -156,13 +156,37 @@ class TestRejectPath:
         assert kwargs["reasoning_effort"] == "high"
 
 
+def _gemini_preset_models() -> list[tuple[str, str]]:
+    """``(preset name, a model name that resolves to it)`` for every bundled
+    preset whose match globs name Gemini.
+
+    Read off the preset table instead of listed here. Matching is
+    first-match-wins, so a model-specific Gemini entry declared above the
+    family preset owns the whole slot for the models it claims, effort ceiling
+    included; a ceiling carried by the family preset alone reaches none of
+    them. Deriving the list covers the next such entry without anyone
+    remembering this file.
+    """
+    pairs: list[tuple[str, str]] = []
+    for preset_name, preset in presets._load_bundled_presets()["presets"].items():
+        globs = preset.get("match", [])
+        if not any("gemini" in glob for glob in globs):
+            continue
+        literal = next((glob for glob in globs if "*" not in glob), None)
+        pairs.append((preset_name, literal or globs[0].replace("*", "x")))
+    return pairs
+
+
+_GEMINI_PRESET_MODELS = _gemini_preset_models()
+
+
 class TestDirectGeminiRoute:
     """The direct ``gemini`` transport sends every level Gemini has.
 
     ``high`` is its top tier; ``xhigh`` and ``max`` are OpenAI tiers the
-    Gemini API refuses, and the preset declares both (see the refusal test
-    below). Everything at or below ``high`` reaches the request alongside
-    tools."""
+    Gemini API refuses, and every Gemini preset declares both (see the
+    refusal test below). Everything at or below ``high`` reaches the
+    request alongside tools."""
 
     @pytest.mark.parametrize("effort", ["low", "medium", "high"])
     def test_the_requested_effort_is_sent(self, effort: str) -> None:
@@ -186,18 +210,21 @@ class TestDirectGeminiRoute:
         )
         assert kwargs["reasoning_effort"] == effort
 
+    @pytest.mark.parametrize("preset_name,model_name", _GEMINI_PRESET_MODELS)
     @pytest.mark.parametrize("effort", ["xhigh", "max"])
     def test_a_level_gemini_has_no_tier_for_is_refused_before_the_request(
-        self, effort: str
+        self, effort: str, preset_name: str, model_name: str
     ) -> None:
-        """The shipped preset refuses it here, not at the provider.
+        """Every Gemini preset refuses it here, not at the provider.
 
         Sent as asked, the call costs a round trip and dies as an HTTP 400 the
         agent reads as its own tool failing."""
+        resolved = presets.resolve_effective_preset(model_name, "gemini")
+        assert resolved == preset_name, f"{model_name!r} now resolves to {resolved!r}"
         client = LLMClient(
             ModelConfig(
                 provider="gemini",
-                name="gemini/gemini-4-carbon",
+                name=model_name,
                 reasoning=ReasoningConfig(mode="adaptive", effort_hint=effort),
             )
         )
@@ -215,7 +242,7 @@ class TestDirectGeminiRoute:
             )
         message = str(excinfo.value)
         assert "2026-12-11" in message, "the operator needs the probe date to re-check it"
-        assert "gemini-4-carbon" in message
+        assert f"effort_hint={effort!r}" in message
         assert "'high'" in message.split("Use one of")[1]
 
 

@@ -261,10 +261,10 @@ reasoning:
 ```
 
 `xhigh` and `max` are OpenAI tiers above `high`. A route that refuses a
-level declares it through `param_value_rules` and the run fails at config
-load naming the remaining choices and the evidence — the Gemini presets
-declare both, since `high` is Gemini's top tier. A level no route refuses
-is sent as asked.
+level declares it through `param_value_rules`, and the first model call
+refuses to build the request, naming the remaining choices and the
+evidence — every Gemini preset declares both, since `high` is Gemini's top
+tier. A level no route refuses is sent as asked.
 
 Examples:
 
