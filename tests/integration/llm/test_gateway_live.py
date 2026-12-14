@@ -402,9 +402,9 @@ def test_the_declared_effort_reaches_the_gateway(
         sent = kwargs.get("reasoning_effort") or kwargs.get("extra_body", {}).get(
             "reasoning", {}
         ).get("effort")
-        assert sent == effort, (
-            f"engine did not put {effort!r} on the wire for {model!r}; kwargs carried {sent!r}"
-        )
+        assert (
+            sent == effort
+        ), f"engine did not put {effort!r} on the wire for {model!r}; kwargs carried {sent!r}"
 
         # The gateway's side: it serves the request rather than refusing the level.
         result = client.generate(
