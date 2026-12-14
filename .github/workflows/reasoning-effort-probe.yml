@@ -35,7 +35,13 @@ on:
         type: string
         default: ""
       provider:
-        description: "Provider whose litellm transport carries the request"
+        description: >-
+          Provider whose litellm transport carries the request. `openai` keeps
+          the gateway's route name intact on the wire, but litellm validates
+          parameters against its own model map first, so a route it does not
+          know (e.g. gpt-6.2-astra) is refused in-process with
+          UnsupportedParamsError before any request -- at EVERY effort, not just
+          a new one. `openrouter` passes parameters through instead.
         type: string
         default: "openai"
       list_routes:
