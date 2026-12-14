@@ -174,6 +174,7 @@ make docker-status       # Show Docker service status
 | `claude-review.yml` | PR opened/synced, `@claude` comment, inline review comment | AI code review via the Claude Code Action — flags violations of the rules in this file |
 | `integrate-model.yml` | `integrate: <slug>` PR label / `workflow_dispatch` | Model auto-integration engine: observe → resolve → finalize (see `docs/AUTO_INTEGRATION.md`) |
 | `publish-images.yml` | `image-v*` tag / `workflow_dispatch` (build-only dry-run) | Build + publish the four `tolokasoft1/tolokaforge-*` Docker Hub images via OIDC; rc tags → `pre-stable` (immutable `:X.Y.Z-rc.N`), stable tags → `release` (immutable `:X.Y.Z` then moving `:X.Y` + `:latest`), gated on an in-workflow rc-smoke |
+| `reasoning-effort-probe.yml` | `workflow_dispatch` | Send one reasoning-effort level through the LiteLLM gateway on the integration-test budget and report whether the route serves it |
 | `release-gate.yml` | Tag/release events | Final pre-release gate |
 | `slack-integrate.yml` | Scheduled / manual | Polls Slack for `@bot integrate <model>` requests, opens the draft PR, dispatches `integrate-model.yml` |
 
@@ -185,7 +186,8 @@ make docker-status       # Show Docker service status
 | `ARENA_AUTOMATION_OPENROUTER_API_KEY` | `integrate-model.yml` - candidate-model probes/reprobes AND the resolve/finalize agent (routed through the LiteLLM -> OpenRouter gateway) |
 | `ARENA_AUTOMATION_SLACK_BOT_TOKEN` | `integrate-model.yml` + `slack-integrate.yml` (thread notifications and the request poller; both degrade to a no-op without it) |
 | `ARENA_AUTOMATION_LLM_PROXY_BASE_URL` + `_API_KEY` | the optional LLM-gateway route in both workflows (both, or neither). Absent means every request runs over OpenRouter and gateway availability reports as unknown. |
-| whatever `vars.LLM_PROXY_HEADERS` references as `${secret:NAME}` | a gateway that admits callers by an attribution header. Both workflows pass the variable and the referenced secrets; see [`docs/AUTO_INTEGRATION.md`](docs/AUTO_INTEGRATION.md). |
+| whatever `vars.LLM_PROXY_HEADERS` references as `${secret:NAME}` | a gateway that admits callers by an attribution header. `integrate-model.yml`, `slack-integrate.yml` and `reasoning-effort-probe.yml` each pass the variable and the referenced secrets; see [`docs/AUTO_INTEGRATION.md`](docs/AUTO_INTEGRATION.md). |
+| `LLM_PROXY_INT_TEST_API_KEY` | `reasoning-effort-probe.yml` and the live gateway tests in `tests/integration/llm/test_gateway_live.py`. Its own budget, never a production gateway key; absent means those tests skip. Pair it with the `vars.LLM_PROXY_INT_TEST_MODEL` repository variable, the route name as the gateway spells it. |
 
 Optional secrets (integration tests auto-skip without them): `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, `NOVA_API_KEY`, `TYPESENSE_API_KEY`. CI passes provider keys to test jobs as env vars; runtime code reads them via `SecretManager` (never directly).
 

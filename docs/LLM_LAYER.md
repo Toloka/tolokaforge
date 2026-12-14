@@ -1459,14 +1459,22 @@ credential is present**, so a checkout without the secret is quiet:
 | `LLM_PROXY_INT_TEST_MODEL` | no | The model name **as the gateway routes it**. Required rather than defaulted: a wrong guess would exercise the gateway's fallback behaviour instead of this transport. Plain config — belongs in a workflow's `env:`. |
 | `LLM_PROXY_INT_TEST_BASE_URL` | depends | Gateway base URL; falls back to `LLM_PROXY_BASE_URL`. Keep it out of a public workflow file if the hostname is internal. |
 | `LLM_PROXY_INT_TEST_PROVIDER` | no | Optional, default `openai` — see the model-naming section above. |
+| `LLM_PROXY_INT_TEST_EFFORT` | no | Opt-in for the reasoning-effort probe: the effort level to send. Unset means the probe skips, so a gateway whose routes carry no reasoning tier is not forced to answer for one. |
+| `LLM_PROXY_INT_TEST_EFFORT_MODEL` | no | The route for the effort probe alone, when the default test route has no reasoning tier. Falls back to `LLM_PROXY_INT_TEST_MODEL`, so one route with no tier does not take the rest of the file down with it. |
 | `LLM_PROXY_INT_TEST_PINNED_MODEL` | no | Optional opt-in for the pinned-upstream check: an OpenRouter-namespace slug (`nvidia/nemotron-3-super-120b-a12b`). Both pinned vars must be set together. |
 | `LLM_PROXY_INT_TEST_PINNED_PROVIDER` | no | The exact OpenRouter provider name expected to serve the pinned call (`Together`). Needs `OPENROUTER_API_KEY` for the retroactive `/generation` lookup. |
 
-Four tests: one asserts the transport is applied and billed to the test key
-without spending, two make one small call each (a completion and a tool call,
-capped at 256 output tokens), and the opt-in pinned-upstream check makes one
-provider-pinned call and verifies the actually-serving upstream through
-OpenRouter's `/generation` endpoint.
+One test asserts the transport is applied and billed to the test key without
+spending. Three make one small call each (a completion, a tool call, and a
+session header riding a live completion), capped at 256 output tokens. One
+sends the same default `openai/gpt-5.2` config down both paths — the gateway's
+resolved route and OpenRouter directly — and skips without `OPENROUTER_API_KEY`
+or when the gateway's catalog serves no route for that model. The opt-in
+pinned-upstream check makes one provider-pinned call and verifies the
+actually-serving upstream through OpenRouter's `/generation` endpoint. The
+opt-in effort probe sends one declared effort level and asserts both that the
+engine put it on the wire and that the gateway served the request rather than
+refusing the level.
 
 **The gating is asymmetric on purpose.** No credential → skip, quietly, which is
 the state of any checkout without the secret. Credential present but a companion

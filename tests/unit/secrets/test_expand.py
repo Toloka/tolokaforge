@@ -9,10 +9,16 @@ this syntax was chosen over the shell-familiar one.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tolokaforge.secrets import DictProvider, SecretManager
-from tolokaforge.secrets.expand import UnresolvedReferenceError, expand_secret_refs
+from tolokaforge.secrets.expand import (
+    UnresolvedReferenceError,
+    expand_secret_refs,
+    iter_secret_refs,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -141,3 +147,52 @@ class TestWhereIsReportedVerbatim:
             )
         assert excinfo.value.where == "LLM_PROXY_HEADERS value for 'X-Order-Id'"
         assert "X-Order-Id" in str(excinfo.value)
+
+
+class TestIterSecretRefs:
+    """Reading the referenced NAMES without resolving any of them.
+
+    For a caller that has to carry those names somewhere *before* the value
+    itself is parsed — `tests/integration/llm/test_gateway_live.py` hands the
+    gateway's own SecretManager the names `LLM_PROXY_HEADERS` references, and
+    lets `proxy._parse_headers` expand each header value after `json.loads`.
+    Expanding the JSON string first instead lets a resolved value carrying a
+    double quote reshape the object the parser then sees.
+    """
+
+    def test_it_reports_every_name_in_order(self) -> None:
+        assert iter_secret_refs("${secret:A}/${secret:B}") == ("A", "B")
+
+    def test_a_repeated_name_is_reported_once_per_occurrence(self) -> None:
+        assert iter_secret_refs("${secret:A}-${secret:A}") == ("A", "A")
+
+    def test_a_value_with_no_reference_yields_nothing(self) -> None:
+        assert iter_secret_refs('{"X-Team-Id": "research"}') == ()
+
+    def test_a_literal_dollar_is_not_a_reference(self) -> None:
+        assert iter_secret_refs("$2b$12$abcdefgh") == ()
+
+    def test_it_resolves_nothing_and_needs_no_manager(self) -> None:
+        """No SecretManager parameter at all: a name it reports may well be
+        one the caller cannot resolve yet, which is the point."""
+        assert iter_secret_refs("${secret:NEVER_SET}") == ("NEVER_SET",)
+
+    def test_carrying_names_survives_a_value_that_expanding_first_would_corrupt(
+        self,
+    ) -> None:
+        """The reason this helper exists, stated as a round-trip.
+
+        `ORDER_ID` holds a double quote. Substituting it into the raw JSON
+        breaks the object; carrying the name and expanding after the parse
+        keeps the value intact.
+        """
+        raw = json.dumps({"X-Order-Id": "${secret:ORDER_ID}"})
+        order_id = 'ab"cd'
+
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(_expand(raw, ORDER_ID=order_id))
+
+        carried = dict.fromkeys(iter_secret_refs(raw), order_id)
+        parsed = json.loads(raw)
+        expanded = {header: _expand(value, **carried) for header, value in parsed.items()}
+        assert expanded == {"X-Order-Id": order_id}

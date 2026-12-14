@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tolokaforge.secrets.manager import SecretManager
 
-__all__ = ["UnresolvedReferenceError", "expand_secret_refs"]
+__all__ = ["UnresolvedReferenceError", "expand_secret_refs", "iter_secret_refs"]
 
 #: A well-formed reference. ``NAME`` follows the identifier rule env vars obey.
 _REF_RE = re.compile(r"\$\{secret:([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -33,6 +33,17 @@ _REF_RE = re.compile(r"\$\{secret:([A-Za-z_][A-Za-z0-9_]*)\}")
 #: ``${notsecret:X}`` and ``${secrets:X}`` still pass through, since the word
 #: boundary keeps them from reading as a misspelling of this syntax.
 _PARTIAL_RE = re.compile(r"\$\{secret\b", re.IGNORECASE)
+
+
+def iter_secret_refs(value: str) -> tuple[str, ...]:
+    """Every ``${secret:NAME}`` name in ``value``, in order, resolving none.
+
+    For a caller that must carry the referenced names somewhere before the
+    value itself is parsed. Expanding first would substitute into unparsed
+    syntax, so a resolved value containing that syntax's own delimiters could
+    reshape what the parser then sees.
+    """
+    return tuple(_REF_RE.findall(value))
 
 
 class UnresolvedReferenceError(Exception):
