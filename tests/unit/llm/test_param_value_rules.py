@@ -19,7 +19,7 @@ import yaml
 
 from tolokaforge.core.llm import presets
 from tolokaforge.core.llm.client import LLMClient
-from tolokaforge.core.llm.params_policy import GenerationParams
+from tolokaforge.core.llm.params_policy import GenerationParams, ParamValueRefusedError
 from tolokaforge.core.llm.presets import build_capabilities
 from tolokaforge.core.llm.reasoning import ReasoningConfig
 from tolokaforge.core.models import ModelConfig
@@ -126,7 +126,7 @@ class TestRejectPath:
             param_value_rules=_rules("reasoning_effort", "medium", "reject", "litellm#19403")
         )
         kwargs: dict = {}
-        with pytest.raises(ValueError) as excinfo:
+        with pytest.raises(ParamValueRefusedError) as excinfo:
             policy.adapt(
                 kwargs,
                 config_temperature=None,
@@ -139,6 +139,7 @@ class TestRejectPath:
         message = str(excinfo.value)
         assert "litellm#19403" in message, "the evidence must reach the operator, not just the log"
         assert "'low'" in message and "'high'" in message
+        assert "Use one of" in message
         assert "'medium'" not in message.split("Use one of")[1]
 
     def test_a_permitted_level_still_emits(self) -> None:
@@ -156,9 +157,37 @@ class TestRejectPath:
         assert kwargs["reasoning_effort"] == "high"
 
 
+def _gemini_preset_models() -> list[tuple[str, str]]:
+    """``(preset name, a model name that resolves to it)`` for every bundled
+    preset whose match globs name Gemini.
+
+    Read off the preset table instead of listed here. Matching is
+    first-match-wins, so a model-specific Gemini entry declared above the
+    family preset owns the whole slot for the models it claims, effort ceiling
+    included; a ceiling carried by the family preset alone reaches none of
+    them. Deriving the list covers the next such entry without anyone
+    remembering this file.
+    """
+    pairs: list[tuple[str, str]] = []
+    for preset_name, preset in presets._load_bundled_presets()["presets"].items():
+        globs = preset.get("match", [])
+        if not any("gemini" in glob for glob in globs):
+            continue
+        literal = next((glob for glob in globs if "*" not in glob), None)
+        pairs.append((preset_name, literal or globs[0].replace("*", "x")))
+    return pairs
+
+
+_GEMINI_PRESET_MODELS = _gemini_preset_models()
+
+
 class TestDirectGeminiRoute:
-    """The direct ``gemini`` transport carries no ``reasoning_effort`` rule:
-    every level reaches the request alongside tools."""
+    """The direct ``gemini`` transport sends every level Gemini has.
+
+    ``high`` is its top tier; ``xhigh`` and ``max`` are OpenAI tiers the
+    Gemini API refuses, and every Gemini preset declares both (see the
+    refusal test below). Everything at or below ``high`` reaches the
+    request alongside tools."""
 
     @pytest.mark.parametrize("effort", ["low", "medium", "high"])
     def test_the_requested_effort_is_sent(self, effort: str) -> None:
@@ -181,6 +210,72 @@ class TestDirectGeminiRoute:
             max_tokens=None,
         )
         assert kwargs["reasoning_effort"] == effort
+
+    @pytest.mark.parametrize("preset_name,model_name", _GEMINI_PRESET_MODELS)
+    @pytest.mark.parametrize("effort", ["xhigh", "max"])
+    def test_a_level_gemini_has_no_tier_for_is_refused_before_the_request(
+        self, effort: str, preset_name: str, model_name: str
+    ) -> None:
+        """Every Gemini preset refuses it here, not at the provider.
+
+        Sent as asked, the call costs a round trip and dies as an HTTP 400 the
+        agent reads as its own tool failing."""
+        resolved = presets.resolve_effective_preset(model_name, "gemini")
+        assert resolved == preset_name, f"{model_name!r} now resolves to {resolved!r}"
+        client = LLMClient(
+            ModelConfig(
+                provider="gemini",
+                name=model_name,
+                reasoning=ReasoningConfig(mode="adaptive", effort_hint=effort),
+            )
+        )
+        with pytest.raises(ParamValueRefusedError) as excinfo:
+            client._build_kwargs(
+                system=None,
+                messages=[],
+                tools=None,
+                tool_choice=None,
+                temperature=None,
+                seed=None,
+                reasoning=None,
+                top_p=None,
+                max_tokens=None,
+            )
+        message = str(excinfo.value)
+        assert f"effort_hint={effort!r}" in message
+        evidence = build_capabilities(model_name, provider="gemini").params_policy.rule_evidence(
+            "reasoning_effort", effort
+        )
+        assert evidence, f"{preset_name} refuses {effort!r} without saying why"
+        assert evidence in message, "the operator reads the preset's evidence, not a generic line"
+        assert "Use one of" in message
+        assert "'high'" in message.split("Use one of")[1]
+
+
+class TestMaxEffortOnTheOpenAILine:
+    """``max`` is a real level, and an unruled route sends it as asked."""
+
+    @pytest.mark.parametrize("name", ["gpt-6.2-astra", "flex/gpt-6.2-astra", "openai/gpt-6.1-sol"])
+    def test_max_reaches_the_request(self, name: str) -> None:
+        client = LLMClient(
+            ModelConfig(
+                provider="openai",
+                name=name,
+                reasoning=ReasoningConfig(mode="adaptive", effort_hint="max"),
+            )
+        )
+        kwargs = client._build_kwargs(
+            system=None,
+            messages=[],
+            tools=None,
+            tool_choice=None,
+            temperature=None,
+            seed=None,
+            reasoning=None,
+            top_p=None,
+            max_tokens=None,
+        )
+        assert kwargs["reasoning_effort"] == "max"
 
 
 class TestLayering:
@@ -415,7 +510,7 @@ class TestThroughTheRealClient:
         assert "not directly comparable" in caplog.text
 
     def test_reject_raises_naming_the_evidence(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="declared unusable"):
+        with pytest.raises(ParamValueRefusedError, match="declared unusable"):
             self._kwargs(
                 tmp_path=tmp_path, rules=_rules("tool_choice", "auto", "reject", "the reason")
             )

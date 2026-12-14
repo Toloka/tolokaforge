@@ -107,7 +107,8 @@ reasoning = StructuredReasoning(
 )
 ```
 
-`ReasoningMode` is `Literal["off", "adaptive", "budget"]`. `display` is
+`ReasoningMode` is `Literal["off", "adaptive", "budget"]`. `ReasoningEffort`
+is `Literal["low", "medium", "high", "xhigh", "max"]`. `display` is
 `Literal["visible", "summary", "omitted"]`.
 
 ## `reasoning_codec`
@@ -1784,7 +1785,16 @@ params:
 - **`reject`** refuses to build the request and names the remaining choices plus
   the evidence. This is the right answer when there is no equivalent, e.g. a
   transport defect: the caller picks the workaround (another value, another
-  route, or waiting for the upstream fix).
+  route, or waiting for the upstream fix). It raises
+  `ParamValueRefusedError`, which the outer retry controller treats as
+  terminal: the refusal is settled from the preset before any request is sent,
+  so a second attempt reads the same declaration.
+  It is also how a model's effort ceiling is declared. The ladder is
+  `low | medium | high | xhigh | max` (`ReasoningEffort`, one `Literal` in
+  `tolokaforge/core/llm/reasoning.py`); `xhigh` and `max` are OpenAI tiers,
+  and the Gemini presets `reject` both because `high` is Gemini's top tier.
+  A level no rule names is sent as asked, so a model that gains a tier needs
+  no declaration — only one that *lacks* a tier does.
 - **`override`** sends a different value in place of the requested one, named
   by a required `with:` key.
 - **`drop`** omits the parameter and lets the provider's default apply.

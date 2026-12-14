@@ -3,8 +3,8 @@
 ``_call_with_key_rotation`` re-raises every provider error as
 ``RuntimeError(...) from e``, so the outer controller sees the provider's
 exception one link down the cause chain. A parameter set litellm refuses before
-sending anything, and a 401, fail after one attempt; a 5xx keeps the five-attempt
-budget.
+sending anything, a value a preset's ``param_value_rules`` refuses, and a 401,
+fail after one attempt; a 5xx keeps the five-attempt budget.
 
 Each case is a real :class:`LLMClient` on a resolved route of a loopback gateway.
 Attempts are counted through the stubbed ``_retry_sleep`` (attempts = sleeps + 1),
@@ -26,6 +26,7 @@ from tests.utils.recording_gateway import (
 )
 from tests.utils.secret_state import secret_manager_installed
 from tolokaforge.core.llm.client import LLMClient
+from tolokaforge.core.llm.params_policy import ParamValueRefusedError
 from tolokaforge.core.models import Message, MessageRole, ModelConfig
 
 pytestmark = pytest.mark.canonical
@@ -81,6 +82,28 @@ def test_a_parameter_set_litellm_refuses_is_attempted_once(gateway: RecordingGat
     assert litellm.UnsupportedParamsError in _chain_types(error), _chain_types(error)
     assert sleeps == []
     assert gateway.requests == []
+
+
+def test_a_value_the_preset_refuses_is_attempted_once() -> None:
+    """A ``reject`` rule is read off the preset while the kwargs are assembled.
+
+    No gateway, because no route is ever dialled: the refusal is settled from
+    the preset, so a second attempt refuses on exactly the same reading. The
+    shipped rule used here is the Gemini effort ceiling.
+    """
+    client = LLMClient(
+        ModelConfig(
+            provider="gemini",
+            name="gemini/gemini-4-carbon",
+            reasoning={"mode": "adaptive", "effort_hint": "max"},
+        )
+    )
+    sleeps: list[float] = []
+    client._retry_sleep = sleeps.append
+    with pytest.raises(ParamValueRefusedError):
+        client.generate(system="Be terse.", messages=[Message(role=MessageRole.USER, content="hi")])
+
+    assert sleeps == []
 
 
 def test_a_gateway_401_is_attempted_once(gateway: RecordingGateway) -> None:

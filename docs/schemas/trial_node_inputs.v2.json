@@ -1971,7 +1971,7 @@
       "type": "object"
     },
     "ReasoningConfig": {
-      "description": "Declarative thinking configuration, translated per-provider.\n\n``mode``:\n  - ``off``       \u2014 never request reasoning\n  - ``adaptive``  \u2014 send provider-native effort hint\n                    (``low|medium|high|xhigh``; OpenAI GPT-5+ documents\n                    ``xhigh`` as a distinct tier above ``high`` for\n                    long-rollout agentic / deep-research tasks \u2014 see\n                    https://developers.openai.com/api/docs/guides/reasoning)\n  - ``budget``    \u2014 request a concrete ``budget_tokens`` budget\n                    (Anthropic canonical ``thinking`` kwarg)",
+      "description": "Declarative thinking configuration, translated per-provider.\n\n``mode``:\n  - ``off``       \u2014 never request reasoning\n  - ``adaptive``  \u2014 send provider-native effort hint\n                    (``low|medium|high|xhigh|max``; OpenAI GPT-5+\n                    documents ``xhigh`` as a distinct tier above\n                    ``high`` for long-rollout agentic / deep-research\n                    tasks, and ``max`` above that \u2014 see\n                    https://developers.openai.com/api/docs/guides/reasoning.\n                    A route that refuses a level declares it through\n                    ``param_value_rules``; an undeclared level is sent\n                    as asked.)\n  - ``budget``    \u2014 request a concrete ``budget_tokens`` budget\n                    (Anthropic canonical ``thinking`` kwarg)",
       "properties": {
         "budget_tokens": {
           "anyOf": [
@@ -2002,7 +2002,8 @@
                 "low",
                 "medium",
                 "high",
-                "xhigh"
+                "xhigh",
+                "max"
               ],
               "type": "string"
             },

@@ -30,7 +30,11 @@ from tolokaforge.core.llm.message_assembly_policy import (
     MessageAssemblyPolicy,
     NullMessageAssembly,
 )
-from tolokaforge.core.llm.params_policy import GenerationParams, ParamsPolicy
+from tolokaforge.core.llm.params_policy import (
+    GenerationParams,
+    ParamsPolicy,
+    ParamValueRefusedError,
+)
 from tolokaforge.core.llm.prompt_policy import (
     DictMapHints,
     NoPromptEnrichment,
@@ -39,6 +43,7 @@ from tolokaforge.core.llm.prompt_policy import (
 from tolokaforge.core.llm.reasoning import (
     ReasoningBlock,
     ReasoningConfig,
+    ReasoningEffort,
     ReasoningMode,
     StructuredReasoning,
 )
@@ -154,6 +159,7 @@ def __getattr__(name: str) -> Any:  # pragma: no cover - simple delegator
 __all__ = [
     # Reasoning
     "ReasoningMode",
+    "ReasoningEffort",
     "ReasoningConfig",
     "ReasoningBlock",
     "StructuredReasoning",
@@ -198,6 +204,7 @@ __all__ = [
     "ParamsPolicy",
     "ParamPolicy",
     "GenerationParams",
+    "ParamValueRefusedError",
     "MessageAssemblyPolicy",
     "NullMessageAssembly",
     "FillEmptyAssistantAssembly",
