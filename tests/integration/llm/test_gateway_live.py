@@ -74,8 +74,8 @@ from tolokaforge.core.llm.reasoning import ReasoningConfig
 from tolokaforge.core.models import Message, MessageRole, ModelConfig
 from tolokaforge.core.run_display_events import _NULL_EVENTS, LLMCallObservation
 from tolokaforge.secrets import DictProvider, SecretManager, get_default
-from tolokaforge.secrets.expand import expand_secret_refs
 from tolokaforge.secrets import manager as secrets_manager
+from tolokaforge.secrets.expand import expand_secret_refs
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_api]
 

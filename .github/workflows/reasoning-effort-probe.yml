@@ -95,10 +95,12 @@ jobs:
             "${BASE_URL%/}/models" > raw.txt || true
           jq -r '.data[]?.id // empty' < raw.txt 2>/dev/null | sort > routes.txt || true
           if [ -s routes.txt ]; then
-            echo "### Gateway routes ($(wc -l < routes.txt))" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            cat routes.txt >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Gateway routes ($(wc -l < routes.txt))"
+              echo '```'
+              cat routes.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::gateway returned no route listing"
             head -c 300 raw.txt 2>/dev/null || true
@@ -134,15 +136,17 @@ jobs:
             exit 1
           fi
 
-          printf '%s\n' "LLM_PROXY_INT_TEST_API_KEY=$INT_TEST_KEY"   > .env
-          printf '%s\n' "LLM_PROXY_INT_TEST_BASE_URL=$BASE_URL"     >> .env
-          printf '%s\n' "LLM_PROXY_INT_TEST_PROVIDER=$PROVIDER"     >> .env
-          printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT=$EFFORT"         >> .env
-          # The effort probe's own route. The rest of test_gateway_live.py keeps
-          # using LLM_PROXY_INT_TEST_MODEL, so a route with no reasoning tier
-          # does not take the whole file down with it.
-          printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT_MODEL=$ROUTE"    >> .env
-          printf '%s\n' "LLM_PROXY_INT_TEST_MODEL=${ROUTE_FALLBACK:-$ROUTE}" >> .env
+          {
+            printf '%s\n' "LLM_PROXY_INT_TEST_API_KEY=$INT_TEST_KEY"
+            printf '%s\n' "LLM_PROXY_INT_TEST_BASE_URL=$BASE_URL"
+            printf '%s\n' "LLM_PROXY_INT_TEST_PROVIDER=$PROVIDER"
+            printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT=$EFFORT"
+            # The effort probe's own route. The rest of test_gateway_live.py
+            # keeps using LLM_PROXY_INT_TEST_MODEL, so a route with no reasoning
+            # tier does not take the whole file down with it.
+            printf '%s\n' "LLM_PROXY_INT_TEST_EFFORT_MODEL=$ROUTE"
+            printf '%s\n' "LLM_PROXY_INT_TEST_MODEL=${ROUTE_FALLBACK:-$ROUTE}"
+          } > .env
 
           if [ -n "$PROXY_HEADERS" ]; then
             # jq compacts because the dotenv parser drops a line whose unquoted
