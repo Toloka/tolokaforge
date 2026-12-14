@@ -74,6 +74,7 @@ from tolokaforge.core.llm.reasoning import ReasoningConfig
 from tolokaforge.core.models import Message, MessageRole, ModelConfig
 from tolokaforge.core.run_display_events import _NULL_EVENTS, LLMCallObservation
 from tolokaforge.secrets import DictProvider, SecretManager, get_default
+from tolokaforge.secrets.expand import expand_secret_refs
 from tolokaforge.secrets import manager as secrets_manager
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_api]
@@ -203,8 +204,15 @@ def _gateway_secrets(ambient: SecretManager, base_url: str, gateway_key: str) ->
         ENV_TRUST_WILDCARDS,
     ):
         value = _secret(ambient, passthrough)
-        if value:
-            secrets[passthrough] = value
+        if not value:
+            continue
+        if passthrough == ENV_HEADERS:
+            # The headers may name other secrets as ${secret:NAME}. This manager
+            # carries the gateway transport only, so those names are not in it
+            # and would be unresolvable later. Resolve them here, against the
+            # ambient manager that does hold them.
+            value = expand_secret_refs(value, ambient, where=f"{ENV_HEADERS} (gateway test)")
+        secrets[passthrough] = value
     return SecretManager([DictProvider(secrets)])
 
 
