@@ -1465,8 +1465,11 @@ credential is present**, so a checkout without the secret is quiet:
 
 One test asserts the transport is applied and billed to the test key without
 spending. Three make one small call each (a completion, a tool call, and a
-session header riding a live completion), capped at 256 output tokens. The
-opt-in pinned-upstream check makes one provider-pinned call and verifies the
+session header riding a live completion), capped at 256 output tokens. One
+sends the same default `openai/gpt-5.2` config down both paths — the gateway's
+resolved route and OpenRouter directly — and skips without `OPENROUTER_API_KEY`
+or when the gateway's catalog serves no route for that model. The opt-in
+pinned-upstream check makes one provider-pinned call and verifies the
 actually-serving upstream through OpenRouter's `/generation` endpoint. The
 opt-in effort probe sends one declared effort level and asserts both that the
 engine put it on the wire and that the gateway served the request rather than

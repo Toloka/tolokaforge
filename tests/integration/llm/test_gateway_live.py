@@ -16,7 +16,9 @@ installs a SecretManager that overrides that name for the test's duration, so a
 CI budget for integration tests stays separate from a deployment's production
 gateway budget, and a local ``.env`` cannot accidentally charge the wrong key.
 
-Six calls reach the network (the pinned-upstream check is opt-in), each capped at a few hundred output tokens.
+Up to seven calls reach the network, each capped at a few hundred output
+tokens: three always, two more for the both-paths ``gpt-5.2`` check, and one
+each for the opt-in effort and pinned-upstream probes.
 
 Environment contract
 --------------------
