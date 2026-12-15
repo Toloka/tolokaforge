@@ -317,8 +317,8 @@ sequenceDiagram
     LRB->>Comp: teardown_trial(env_handle)
     Comp->>GRC: .close()
     Comp->>Mat: teardown(stack_handle)
-    Mat->>Docker: docker compose down -v
-    Mat->>Mat: shutil.rmtree(temp_dir)
+    Mat->>Docker: docker compose down -v (waited on for at most COMPOSE_DOWN_TIMEOUT_S)
+    Mat->>Mat: shutil.rmtree(temp_dir)<br/>(a down still running keeps it until it ends)
     LRB->>LRB: pop env_handle from cache,<br/>discard trial_id from connected set
 
     Note over Orch,LRB: Run end
@@ -573,7 +573,7 @@ The reference wiring lives in `tolokaforge/core/shared_stack_runtime.py`. `GrpcR
 `ComposedEnvHandle` to `SubstrateComposer.teardown_trial`, which:
 
 1. Closes the trial-owned runner client (best-effort; logs on failure).
-2. Walks each trial-scope stack handle and calls `DockerComposeMaterialiser.teardown` — stops the log routers first, then runs `shutdown_compose(handle.compose)` (`docker compose down -v` under the hood) to remove containers, network, and anonymous volumes, and finally `shutil.rmtree(handle.temp_dir, ignore_errors=True)` on the per-trial context directory.
+2. Walks each trial-scope stack handle and calls `DockerComposeMaterialiser.teardown` — stops the log routers first, then runs `shutdown_compose(handle.compose, context_dir=handle.temp_dir)` (`docker compose down -v` under the hood, in a daemon thread) to remove containers, network, and anonymous volumes, and waits for it at most `COMPOSE_DOWN_TIMEOUT_S` (300 s, `tolokaforge/core/compose_materialisation.py`). A `down` that ends in time is followed by `shutil.rmtree(handle.temp_dir, ignore_errors=True)` on the per-trial context directory. A `down` still running when the wait ends is logged as an error and the teardown goes on without it: the stack's containers may still exist, and the context directory, which is the `down`'s working directory and holds its compose file, stays until that `down` ends, when its thread removes it. `DockerCompose.stop` has no deadline of its own, so without the wait a `down` against a dockerd that stopped answering holds the teardown, and the run, for as long as it hangs.
 
 The delegate then pops the env handle from its cache and discards the
 trial id from `_connected_trials`. A second `teardown(handle)` call
@@ -654,14 +654,19 @@ The two shapes cannot collide: the multi-stack payload carries a `"stacks"` key 
 | `endpoints` — foreign handle | `TypeError` | — |
 | `endpoints` — everything else | Never raises (pure read on the handle's snapshot) | — |
 | Any per-trial RPC — trial not provisioned | `KeyError` on the delegate's `_env_handles` lookup (cleanup_trial is idempotent and returns `{"success": True, "error": None}` instead) | — |
-| Any per-trial RPC — inside the RPC itself | Whatever `GrpcRunnerClient` raises (typically `grpc.RpcError`) | — |
+| `execute_tool` — the runner holds no registration for the trial, or cannot be reached (gRPC `UNAVAILABLE`) | A `TrialLostError`: `TrialNotRegisteredError` or `RunnerUnreachableError`; the trial ends as `trial_lost` | — |
+| Any other per-trial RPC failure | Not raised: `GrpcRunnerClient` returns it as a failed result | — |
 | `teardown` — foreign handle | Silent no-op (idempotency contract) | — |
 | `teardown` — compose down fails | Silent, logged | Whatever succeeded before the failure |
+| `teardown` — compose down outlives `COMPOSE_DOWN_TIMEOUT_S` | Not raised; logged as an error | Log routers; the `down` keeps running, and its context directory is removed when it ends |
 
 The provisioning contract (ADR-0010) requires provisioners to make a
 best-effort teardown of anything partially materialised before raising.
 `PerTrialRuntimeBackend` honours that at every failure point above — no
-half-provisioned resources leaked to the daemon.
+half-provisioned resources leaked to the daemon — with one bounded exception:
+where a row says the temp dir is removed, a `down` that outlives
+`COMPOSE_DOWN_TIMEOUT_S` keeps it, and its containers, until that `down` ends,
+and the error log names the directory.
 
 On the `provision` / `reset_recipe` / `await_ready` failure rows, after
 teardown the executor also writes the per-trial bundle — `trajectory.yaml` +

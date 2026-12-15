@@ -15,6 +15,9 @@ Here we stub :class:`DockerCompose` so the tests run in-process.
 from __future__ import annotations
 
 import copy
+import logging
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,6 +25,7 @@ import pytest
 import yaml
 from testcontainers.compose.compose import ComposeContainer, PublishedPortModel
 
+from tolokaforge.core import compose_materialisation
 from tolokaforge.core.compose_materialisation import (
     NETPOLICY_EDGE_NETWORK,
     NETPOLICY_INTERNAL_NETWORK,
@@ -470,6 +474,78 @@ class TestShutdownCompose:
 
         shutdown_compose(compose)  # must not raise
 
+    def test_a_down_that_never_finishes_does_not_hold_the_teardown(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """``DockerCompose.stop`` has no deadline of its own, and a dockerd that
+        stopped answering held a trial's teardown, and the run, for 92 minutes."""
+        release = threading.Event()
+        compose = MagicMock()
+        compose.stop.side_effect = lambda **_: release.wait(30)
+
+        started = time.monotonic()
+        with caplog.at_level(logging.ERROR):
+            finished = shutdown_compose(compose, timeout_s=0.2)
+        waited = time.monotonic() - started
+        release.set()
+
+        assert waited < 5
+        compose.stop.assert_called_once_with(down=True)
+        assert "did not finish in 0 s" in caplog.text
+        assert finished is False
+
+    def test_a_failed_down_is_logged_with_its_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        compose = MagicMock()
+        compose.stop.side_effect = RuntimeError("docker daemon disconnected")
+
+        with caplog.at_level(logging.ERROR):
+            finished = shutdown_compose(compose)
+
+        assert finished is True
+        assert "docker compose down failed" in caplog.text
+        assert "docker daemon disconnected" in caplog.text
+
+    def test_a_down_that_ends_in_time_leaves_its_context_to_the_caller(
+        self, tmp_path: Path
+    ) -> None:
+        context = tmp_path / "context"
+        context.mkdir()
+
+        finished = shutdown_compose(MagicMock(), context_dir=context)
+
+        assert finished is True
+        assert context.exists()
+
+    def test_a_down_that_outlives_its_wait_removes_its_context_when_it_ends(
+        self, tmp_path: Path
+    ) -> None:
+        """The context holds the stack's compose file, which for a stack with a
+        runner carries the credentials payload: kept while the ``down`` still
+        needs it, it must not outlive that ``down``."""
+        release = threading.Event()
+        compose = MagicMock()
+        compose.stop.side_effect = lambda **_: release.wait(30)
+        context = tmp_path / "context"
+        context.mkdir()
+
+        finished = shutdown_compose(compose, context_dir=context, timeout_s=0.2)
+        kept_while_running = context.exists()
+        release.set()
+
+        assert finished is False
+        assert kept_while_running
+        assert _gone_within(context, 10)
+
+
+def _gone_within(path: Path, seconds: float) -> bool:
+    """Whether *path* disappears within *seconds* — a ``down`` thread removes it."""
+    deadline = time.monotonic() + seconds
+    while path.exists():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
 
 class TestComposeContainerToSnapshot:
     """Map ``ComposeContainer`` → ``ContainerSnapshot`` — the shape the
@@ -566,6 +642,25 @@ class TestCleanupPartialMaterialisation:
 
         compose.stop.assert_called_once_with(down=True)
         assert not d.exists()
+
+    def test_a_down_still_running_keeps_the_temp_dir_until_it_ends(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The temp dir is the compose context of the ``down`` still running."""
+        monkeypatch.setattr(compose_materialisation, "COMPOSE_DOWN_TIMEOUT_S", 0.2)
+        release = threading.Event()
+        compose = MagicMock()
+        compose.stop.side_effect = lambda **_: release.wait(30)
+        d = tmp_path / "materialisation"
+        d.mkdir()
+
+        try:
+            cleanup_partial_materialisation(compose, d)
+
+            assert d.exists()
+        finally:
+            release.set()
+        assert _gone_within(d, 10)
 
     def test_missing_temp_dir_does_not_raise(self, tmp_path: Path) -> None:
         """Teardown is idempotent — a temp dir already removed

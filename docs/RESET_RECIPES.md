@@ -101,7 +101,9 @@ The same stage also covers the pre-dispatch guards — a `reset` service
 with no `reset.seed`, or a seed name absent from the registry. Before
 the `ProvisionError` propagates, every newly-materialised stack is torn
 down (`docker compose down --volumes`) so a failed seed leaves no
-leaked containers or networks.
+leaked containers or networks — unless that `down` outlives
+`COMPOSE_DOWN_TIMEOUT_S`, which the error log names (see
+[RUNTIME_BACKENDS.md](RUNTIME_BACKENDS.md#teardown--cleanup)).
 
 The trial is then marked failed with
 `termination_reason=PROVISION_ERROR`: the conductor never runs, the trial
