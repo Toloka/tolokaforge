@@ -9,13 +9,17 @@ agreement numbers, disagreement extraction, gate), not the LLM.
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from rubric_calibrator.fixture import GoldenFixture
-from rubric_calibrator.runner import run_calibration
+from rubric_calibrator.report import render
+from rubric_calibrator.runner import CalibrationRun, run_calibration
 
-from tolokaforge.core.grading.agreement import decide_gate
+from tolokaforge.core.grading.agreement import CriterionObservation, build_report, decide_gate
+from tolokaforge.core.grading.judge import JudgeUsage
 from tolokaforge.core.llm.client import GenerationResult
 from tolokaforge.core.llm.usage import Usage
 from tolokaforge.core.loop import TerminationDecision, classify_loop_error
@@ -82,8 +86,26 @@ def test_calibration_perfect_agreement_passes_gate():
     assert report.overall_accuracy == pytest.approx(1.0)
     assert not report.disagreements
     assert not report.has_errors
+    by_crit = {c.criterion_id: c for c in report.per_criterion}
+    assert by_crit["tone"].graded_n == 2
+    assert by_crit["tone"].graded_mae == pytest.approx(0.05)
+    assert by_crit["refund_issued"].graded_n == 0
+    assert by_crit["refund_issued"].graded_mae is None
+
     gate = decide_gate(report, threshold=0.6, metric="kappa")
     assert gate.shippable is True
+
+    console = Console(file=io.StringIO(), record=True, width=100)
+    render(console, run, gate)
+    rendered = console.export_text()
+    assert "graded MAE (n)" in rendered
+    assert "0.050 (2)" in rendered
+    assert "No binary disagreements." in rendered
+    refund_line = next(line for line in rendered.splitlines() if "refund_issued" in line)
+    overall_line = next(line for line in rendered.splitlines() if "OVERALL" in line)
+    assert "—" in refund_line
+    assert "—" in overall_line
+
     # Usage was aggregated across both fixtures.
     assert run.total_usage.calls == 2
     assert run.total_usage.prompt_tokens == 20
@@ -133,10 +155,31 @@ def test_calibration_errored_fixture_counts_as_failure():
     assert "bad" in report.errored_fixture_ids
     # The errored fixture contributed no observations.
     assert report.total_observations == 2  # only the 'ok' fixture's two criteria
+    by_crit = {c.criterion_id: c for c in report.per_criterion}
+    assert by_crit["tone"].graded_n == 1
+    assert by_crit["tone"].graded_mae == pytest.approx(0.0)
+    assert by_crit["refund_issued"].graded_n == 0
+    assert by_crit["refund_issued"].graded_mae is None
     gate = decide_gate(report, threshold=0.0, metric="accuracy")
     # Perfect agreement on the graded fixture, but the errored one fails the gate.
     assert gate.shippable is False
     assert any("errored" in r for r in gate.reasons)
+
+
+def test_render_omits_graded_mae_column_for_binary_only_rubric():
+    obs = [
+        CriterionObservation("b1", "refund_issued", True, True, True, True),
+        CriterionObservation("b2", "refund_issued", False, False, False, False),
+    ]
+    report = build_report(obs, errored_fixture_ids=[])
+    run = CalibrationRun(report=report, outcomes=(), total_usage=JudgeUsage())
+    gate = decide_gate(report, threshold=0.6, metric="kappa")
+    console = Console(file=io.StringIO(), record=True, width=100)
+    render(console, run, gate)
+    rendered = console.export_text()
+    assert "graded MAE (n)" not in rendered
+    assert "No disagreements." in rendered
+    assert "No binary disagreements." not in rendered
 
 
 class _RouterJudge:
