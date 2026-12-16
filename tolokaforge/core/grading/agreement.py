@@ -30,7 +30,9 @@ it did label agreed perfectly.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 from tolokaforge.core.grading.rubric import GRADED_MET_THRESHOLD
 
@@ -47,6 +49,7 @@ __all__ = [
     "cohen_kappa",
     "decide_gate",
     "extract_disagreements",
+    "graded_mae",
 ]
 
 
@@ -109,12 +112,19 @@ class CriterionAgreement:
     by zero). The convention here: perfect agreement with no label variation
     reports ``accuracy == 1.0`` and ``kappa is None`` (κ cannot be computed, not
     1.0) — callers must not silently treat ``None`` as agreement.
+
+    ``graded_n`` and ``graded_mae`` report the paired support and unweighted mean
+    absolute error over observations where both sides supplied finite numeric
+    scores in ``[0.0, 1.0]`` (``0`` and ``None`` for binary criteria or when no
+    numeric pair is present).
     """
 
     criterion_id: str
     n: int
     accuracy: float
     kappa: float | None
+    graded_n: int = 0
+    graded_mae: float | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +215,49 @@ def cohen_kappa(observations: list[CriterionObservation]) -> float | None:
     return (p_o - p_e) / (1 - p_e)
 
 
+def _is_numeric_score(value: object) -> TypeGuard[int | float]:
+    """True for ``int``/``float`` scores, explicitly excluding Python ``bool``."""
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def _validate_grade(value: int | float, *, side: str, obs: CriterionObservation) -> float:
+    """Validate that a numeric grade is finite and within ``[0.0, 1.0]``."""
+    if isinstance(value, int):
+        in_range = 0 <= value <= 1
+    else:
+        in_range = math.isfinite(value) and 0.0 <= value <= 1.0
+    if not in_range:
+        raise ValueError(
+            f"Graded score must be finite and within [0.0, 1.0] for "
+            f"{obs.observation_id!r} / {obs.criterion_id!r} ({side}={value!r})."
+        )
+    return float(value)
+
+
+def graded_mae(observations: list[CriterionObservation]) -> tuple[float | None, int]:
+    """Unweighted mean absolute error and paired support over numeric score pairs.
+
+    Filters to observations where both ``reference_raw`` and ``candidate_raw``
+    are numeric (``int`` or ``float``, explicitly excluding ``bool``). Numeric
+    endpoints ``0`` and ``1`` count; ``None`` or ``bool`` on either side skips
+    the pair. For numeric pairs, raises :class:`ValueError` on non-finite
+    (``nan``/``inf``) or out-of-range (``< 0.0`` or ``> 1.0``) scores.
+
+    Returns ``(None, 0)`` when no valid numeric pairs exist, otherwise
+    ``(mean_abs_error, n)``.
+    """
+    diffs: list[float] = []
+    for obs in observations:
+        if not (_is_numeric_score(obs.reference_raw) and _is_numeric_score(obs.candidate_raw)):
+            continue
+        ref = _validate_grade(obs.reference_raw, side="reference_raw", obs=obs)
+        cand = _validate_grade(obs.candidate_raw, side="candidate_raw", obs=obs)
+        diffs.append(abs(ref - cand))
+    if not diffs:
+        return None, 0
+    return sum(diffs) / len(diffs), len(diffs)
+
+
 # ---------------------------------------------------------------------------
 # Aggregation
 # ---------------------------------------------------------------------------
@@ -250,15 +303,20 @@ def build_report(
     than raising.
     """
     grouped = _group_by_criterion(observations)
-    per_criterion = tuple(
-        CriterionAgreement(
-            criterion_id=cid,
-            n=len(obs),
-            accuracy=accuracy(obs),
-            kappa=cohen_kappa(obs),
+    per_criterion_rows: list[CriterionAgreement] = []
+    for cid, obs in sorted(grouped.items()):
+        mae, n_graded = graded_mae(obs)
+        per_criterion_rows.append(
+            CriterionAgreement(
+                criterion_id=cid,
+                n=len(obs),
+                accuracy=accuracy(obs),
+                kappa=cohen_kappa(obs),
+                graded_n=n_graded,
+                graded_mae=mae,
+            )
         )
-        for cid, obs in sorted(grouped.items())
-    )
+    per_criterion = tuple(per_criterion_rows)
 
     overall_accuracy = accuracy(observations) if observations else 0.0
     overall_kappa = cohen_kappa(observations) if observations else None
@@ -311,8 +369,10 @@ def decide_gate(
     Both metrics gate the *binarised* met/not-met labels (graded scores are
     thresholded at :data:`~tolokaforge.core.grading.rubric.GRADED_MET_THRESHOLD`),
     so the gate measures label agreement, NOT graded-score magnitude — it does not
-    catch graded-magnitude drift (0.6 vs 0.9 both count as "met"). A per-graded MAE
-    metric would be the future addition for that.
+    fail on graded-magnitude drift (0.6 vs 0.9 both count as "met"). Per-criterion
+    graded MAE and paired support are reported alongside agreement on
+    :class:`CriterionAgreement` (``graded_mae`` / ``graded_n``) via
+    :func:`graded_mae`, without gating on them here.
 
     The gate is blind to the *direction* of a disagreement: κ is identical for a
     permissive and a strict disagreement of the same count, so a decision that

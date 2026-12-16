@@ -18,28 +18,41 @@ def _fmt_kappa(kappa: float | None) -> str:
     return "n/a" if kappa is None else f"{kappa:.3f}"
 
 
+def _fmt_graded_mae(mae: float | None, n: int) -> str:
+    return "—" if mae is None or n == 0 else f"{mae:.3f} ({n})"
+
+
 def render(console: Console, run: CalibrationRun, gate: GateDecision) -> None:
     """Print the per-criterion agreement table, disagreements, usage, and gate."""
     report = run.report
+    has_graded = any(crit.graded_n > 0 for crit in report.per_criterion)
 
     table = Table(title="Per-criterion agreement", show_lines=False)
     table.add_column("criterion")
     table.add_column("n", justify="right")
     table.add_column("accuracy", justify="right")
     table.add_column("kappa", justify="right")
+    if has_graded:
+        table.add_column("graded MAE (n)", justify="right")
     for crit in report.per_criterion:
-        table.add_row(
+        row = [
             crit.criterion_id,
             str(crit.n),
             f"{crit.accuracy:.3f}",
             _fmt_kappa(crit.kappa),
-        )
-    table.add_row(
+        ]
+        if has_graded:
+            row.append(_fmt_graded_mae(crit.graded_mae, crit.graded_n))
+        table.add_row(*row)
+    overall_row = [
         "[bold]OVERALL[/bold]",
         str(report.total_observations),
         f"[bold]{report.overall_accuracy:.3f}[/bold]",
         f"[bold]{_fmt_kappa(report.overall_kappa)}[/bold]",
-    )
+    ]
+    if has_graded:
+        overall_row.append("[bold]—[/bold]")
+    table.add_row(*overall_row)
     console.print(table)
 
     if report.errored_fixture_ids:
@@ -53,8 +66,10 @@ def render(console: Console, run: CalibrationRun, gate: GateDecision) -> None:
                     f"  [red]✗ {outcome.fixture_id}[/red]: {outcome.judge_result.reasons}"
                 )
 
+    disagreement_heading = "Binary disagreements" if has_graded else "Disagreements"
+    no_disagreements_msg = "No binary disagreements." if has_graded else "No disagreements."
     if report.disagreements:
-        console.print(f"\n[yellow]Disagreements ({len(report.disagreements)}):[/yellow]")
+        console.print(f"\n[yellow]{disagreement_heading} ({len(report.disagreements)}):[/yellow]")
         for d in report.disagreements:
             console.print(
                 f"  [yellow]{d.observation_id} / {d.criterion_id}[/yellow]: "
@@ -63,7 +78,7 @@ def render(console: Console, run: CalibrationRun, gate: GateDecision) -> None:
             if d.justification:
                 console.print(f"      judge: {d.justification}")
     else:
-        console.print("\n[green]No disagreements.[/green]")
+        console.print(f"\n[green]{no_disagreements_msg}[/green]")
 
     usage = run.total_usage
     console.print(
