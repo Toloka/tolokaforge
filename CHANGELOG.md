@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## v0.35.0 (2026-12-24)
+
+### Feat
+
+- **loop**: restart a full context window from the model's own note (#2042)
+
 ## v0.34.12 (2026-12-14)
 
 ### BREAKING CHANGE
