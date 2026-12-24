@@ -31,6 +31,8 @@ from tolokaforge.tools.registry import ToolExecutionStatus
 
 __all__ = [
     "REPLY_DEFECT_EXCERPT_MAX_CHARS",
+    "ContextNoteEvent",
+    "ContextRestart",
     "CostByRoleMetrics",
     "CostByRoleModelMetrics",
     "FirstUserMessageSource",
@@ -885,6 +887,42 @@ class UserReplyGuardEvent(BaseModel):
     Never empty: a turn that discarded nothing records no event at all."""
 
 
+class ContextRestart(str, Enum):
+    """What made the loop ask the model for a note to restart from."""
+
+    WATERMARK = "watermark"  # The last request came within the watermark of the window
+    OVERFLOW = "overflow"  # The provider refused a request that did not fit
+
+
+class ContextNoteEvent(BaseModel):
+    """One time the model was asked for a note to itself, and what came of it.
+
+    The messages keep the whole conversation and a ``role: system`` marker where the
+    model was asked; the text lives here, so a reader of the messages does not take it
+    for something the model said to anyone.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    message_index: int
+    """Position in :attr:`Trajectory.messages` of the marker. With a :attr:`note`, the
+    model read nothing before it again but the opening messages, that note and a user's
+    message it had not answered yet."""
+
+    cause: ContextRestart
+
+    note: str | None
+    """``None`` when the model answered with something else both times. The trial then
+    went on with its conversation as it was."""
+
+    truncated: bool = False
+    """The note stopped at the output limit, so its end is missing."""
+
+    withheld_tool_call_ids: list[str] = Field(default_factory=list)
+    """The calls right before the marker whose results did not fit, so that the model
+    never read them. They were executed, and the messages hold the results."""
+
+
 class Trajectory(BaseModel):
     """Complete trial trajectory.
 
@@ -917,6 +955,9 @@ class Trajectory(BaseModel):
     # are diagnosable from the bundle. Empty on a trial where every user turn
     # passed the guard on its first attempt.
     user_reply_guard_events: list[UserReplyGuardEvent] = Field(default_factory=list)
+    # One entry per time the model was asked for a note to restart from. Empty on a
+    # trial whose window never filled, or whose preset restarts with a recap.
+    context_note_events: list[ContextNoteEvent] = Field(default_factory=list)
     final_env_state: dict[str, Any] = Field(default_factory=dict)
     metrics: Metrics = Field(default_factory=Metrics)
     # The trial's ordered tool-call record, one entry per call across every

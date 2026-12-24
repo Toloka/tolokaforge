@@ -2294,12 +2294,18 @@ still holds. Both `None` disable the pre-turn watermark check; a preset
 that declares only `max_context_tokens` (for other uses) but not
 `context_watermark` never fires summarize either.
 
-The reactive path catches `litellm.exceptions.ContextWindowExceededError`
-inside the same turn: with summarize armed, the loop calls the policy and
-retries `_generate` once inline; without it, the exception reaches
-`classify_loop_error`, which routes it to a typed
-`TerminationReason.CONTEXT_WINDOW_EXCEEDED` rather than the generic
-`ERROR` bucket.
+The reactive path catches a context-window error inside the same turn.
+`is_context_window_exception` recognises one: `LLMClient` re-raises every
+provider error wrapped, so it walks the cause chain, and litellm types the
+error on some routes only, so a 400 or 413 whose text names the full window
+counts too (OpenRouter, a gateway relaying another provider). The client does
+not retry such a request.
+With summarize armed, the loop calls the policy and
+retries `_generate` once inline; without it, the loop ends the trial as
+`TerminationReason.CONTEXT_WINDOW_EXCEEDED` rather than in the generic
+`ERROR` bucket. Two overflows are left to `classify_loop_error` and are not
+the agent's failure: one on the agent's first request, which is a fault of the
+set-up, and one the user simulator's own call raised.
 
 Three loud-fail terminals all map to
 `TerminationReason.CONTEXT_WINDOW_EXCEEDED` and `TrialStatus.FAILED`:
@@ -2307,12 +2313,15 @@ Three loud-fail terminals all map to
 * The summarize policy returned an empty recap (`SummarizerFailedError`).
 * The summarize policy's own `generate` raised
   `ContextWindowExceededError` — the pre-summarize history alone
-  exceeds the window.
+  exceeds the window. A recap reads the conversation the agent was last
+  sent, so after a restart it covers the earlier recap and what followed.
 * The post-summarize `_generate` retry raised
   `ContextWindowExceededError` — the compacted wire prompt still
   exceeds the window.
 
-The engine does not iterate summarize: one summarize is one summarize.
+The engine does not iterate summarize: one summarize is one summarize. A
+restart also switches the watermark check off until the new conversation has
+been measured, because the last prompt size on record is still the old one's.
 
 `LoopConfig.max_context_tokens`, `LoopConfig.context_watermark` and
 `LoopConfig.summarize_policy` flow from `ModelCapabilities` at
@@ -2348,8 +2357,10 @@ behaviour). Loop and preset-routing behaviour are pinned by
 and
 [`tests/unit/test_failure_attribution.py`](../tests/unit/test_failure_attribution.py).
 
-**Preset opt-ins.** Two shipped presets declare the capability today:
+**Preset opt-ins.** Three shipped presets restart from a recap today:
 
+* `moonshot_kimi_k2` — `max_context_tokens: 120000`,
+  `context_watermark: 8000`, on the K3 grounds below.
 * `moonshot_kimi_k3` — `max_context_tokens: 128000`,
   `context_watermark: 8000`. Kimi K3's documented 128 K window is the
   provider ceiling; the 8 K free-token watermark is ~6 % headroom sized
@@ -2370,6 +2381,68 @@ Preset routing pinned by
 [`tests/canonical/test_context_window_preset_routing.py`](../tests/canonical/test_context_window_preset_routing.py).
 Every other shipped preset resolves to both slots `None`; new opt-ins
 land alongside the run data that justified the chosen watermark.
+
+#### The model's own note
+
+`ModelCapabilities.context_note: ContextNote | None` replaces the recap with a
+note the model writes to itself. The seam and its two thresholds are the same;
+what differs is who is asked, what they see and what the restarted conversation
+says:
+
+| | recap (`context_note: null`) | note (`context_note: {...}`) |
+|---|---|---|
+| Asked | a separate conversation, no tools | the conversation that is about to go, with its tools |
+| Reads | every step, the first 2,048 characters of each tool result | the conversation as the model was last sent it |
+| Restarted wire | opening messages, recap, marker | opening messages, `resume` around the note, a user's message not answered yet |
+| Per trial | as often as the window fills | `max_notes` |
+
+```yaml
+default:
+  max_context_tokens: 1000000
+  context_watermark: 150000
+  context_note: {}          # or any of the three keys below
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `request` | `DEFAULT_REQUEST` | The user message that asks for the note |
+| `resume` | `DEFAULT_RESUME` | The user message the model goes on from; holds `{note}` exactly once |
+| `max_notes` | `1` | How many times one trial may be asked |
+
+An overlay's `default:` lies under every preset, so the example also turns the
+note on for the presets that ship a recap, on their own thresholds. Set
+`context_note: null` on those that should keep it.
+
+The default texts explain the situation and name nothing to keep, because what is
+worth keeping differs per task. A pack whose agent may speak only once should say
+so in `resume`: under `agent_only` a turn without a tool call ends the trial, a
+bare "understood" included.
+
+A wrong value is refused when the overlay is loaded, and a note without
+`max_context_tokens` and `context_watermark` when the capabilities are built. The
+watermark has to leave room for one step's results, the request and the note itself
+with its reasoning.
+
+* **The ask** is the conversation as it stands with one more user message. Its calls are
+  billed to the trial and are not turns. An answer that calls a tool or says nothing is no note:
+  its calls are not executed, and the model is asked once more.
+* **No note at the watermark** leaves the trial running on its conversation as it was.
+  Over the limit there is nothing to run on, and the trial ends as
+  `CONTEXT_WINDOW_EXCEEDED`.
+* **A conversation that does not fit** — one step jumped over the limit — is asked
+  without its end. Tool results over 2,000 characters are replaced by a line saying that
+  the call was executed and its result withheld, or all of the step's results when none
+  is that long; a user's message is left out, since the restart repeats it. Earlier
+  messages do not change, which a route with signed reasoning requires.
+* **Once the notes are spent** the watermark no longer fires. The trial may use the
+  rest of the window, and the provider's refusal ends it as
+  `CONTEXT_WINDOW_EXCEEDED`.
+* **The record.** `Trajectory.messages` keeps the whole conversation and a
+  `role: system` marker where the model was asked; the note is in
+  `Trajectory.context_note_events`, so no grader reads it as something the agent said.
+
+No shipped preset declares `context_note`. Behaviour is pinned by
+[`tests/unit/test_context_note.py`](../tests/unit/test_context_note.py).
 
 ### Tool-output truncation
 
@@ -2821,7 +2894,8 @@ produce the JSON-serialisable preset fingerprint landed on
   context-control values the route actually runs under:
   `reasoning_history`, `observation_window`,
   `observation_window_polling`, `tool_output_max_chars` (the per-model cap
-  after a run config's override or `null`). `reasoning_history` is the **effective**
+  after a run config's override or `null`), `max_context_tokens`,
+  `context_watermark` and `context_note`. `reasoning_history` is the **effective**
   setting from
   [`effective_reasoning_history`](../tolokaforge/core/llm/reasoning_history.py),
   so a codec declaring `forced_history` is recorded as what it forced,

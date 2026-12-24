@@ -2417,6 +2417,37 @@ def test_summarize_records_full_history_in_trajectory_messages():
     assert kinds[summarize_idx + 1] == (MessageRole.ASSISTANT, "turn1 done")
 
 
+def test_a_second_recap_covers_the_first_one_and_what_followed():
+    """Not the whole trial again: that is two windows, and the first recap just fitted one."""
+    summarizer = _ScriptedSummarizer(["first recap", "second recap"])
+
+    def reads(call_id: str) -> GenerationResult:
+        return GenerationResult(
+            text="",
+            tool_calls=[ToolCall(id=call_id, name="query", arguments={"q": call_id})],
+            usage=Usage(prompt_tokens=950),
+        )
+
+    client = _RecordingClient(
+        [reads("t1"), reads("t2"), GenerationResult(text="done", usage=Usage(prompt_tokens=20))]
+    )
+    _summarize_loop(
+        client,
+        sink=_WatermarkSink([950, 950, 20]),
+        summarizer=summarizer,
+        config=_summarize_config(
+            max_context_tokens=1000,
+            context_watermark=100,
+            summarize_policy=summarizer,
+            max_turns=3,
+        ),
+    ).run("sys", [_first_user()], time.time())
+
+    read_second = summarizer.received_messages[1]
+    assert "first recap" in [m.content for m in read_second]
+    assert [m.tool_call_id for m in read_second if m.tool_call_id] == ["t2"]
+
+
 def test_classify_loop_error_typed_context_window_exceeded():
     """The classifier's typed branch matches
     ``ContextWindowExceededError`` before the ``"API" in error_str``

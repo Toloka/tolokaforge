@@ -50,6 +50,7 @@ from tolokaforge.core.loop import (
     episode_timeout_decision,
 )
 from tolokaforge.core.models import (
+    ContextNoteEvent,
     CostByRoleMetrics,
     CostByRoleModelMetrics,
     FirstUserMessageSource,
@@ -393,6 +394,8 @@ class TrialRunner:
         # One entry per dispatched user turn the reply guard did not accept on
         # its first generation, carried onto the trajectory.
         self._user_reply_guard_events: list[UserReplyGuardEvent] = []
+        # The notes the model restarted its conversation from, carried onto the trajectory.
+        self._context_note_events: list[ContextNoteEvent] = []
         # Set when the simulator emits a substantive final reply glued to a stop
         # token in the same message and the rule says ``deliver``. On the next
         # user turn the runner terminates before calling the simulator so the
@@ -577,6 +580,7 @@ class TrialRunner:
                 if (
                     capabilities.max_context_tokens is not None
                     and capabilities.context_watermark is not None
+                    and capabilities.context_note is None
                 ):
                     summarize_policy = LLMSummarizer(self.agent_client, agent_metrics_sink)
                 loop = loop_factory(
@@ -607,6 +611,7 @@ class TrialRunner:
                             max_context_tokens=capabilities.max_context_tokens,
                             context_watermark=capabilities.context_watermark,
                             summarize_policy=summarize_policy,
+                            context_note=capabilities.context_note,
                         ),
                         metrics=agent_metrics_sink,
                         should_terminate=self._agent_termination,
@@ -633,6 +638,7 @@ class TrialRunner:
 
                 status = outcome.status
                 termination_reason = outcome.termination_reason
+                self._context_note_events = list(outcome.context_note_events)
                 if outcome.captured_effective_system_prompt is not None:
                     self._effective_system_prompt = outcome.captured_effective_system_prompt
                     self._effective_system_prompt_captured = True
@@ -1195,6 +1201,7 @@ class TrialRunner:
             first_user_message_source=self._first_user_message_source,
             messages=self.messages,
             user_reply_guard_events=list(self._user_reply_guard_events),
+            context_note_events=list(self._context_note_events),
             metrics=self.metrics,
             tool_log=list(recorded_calls),
             simulation_steps=(self._simulation_budget.steps if self._simulation_budget else None),

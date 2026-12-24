@@ -95,11 +95,15 @@ from tolokaforge.core.llm.client import (
     GenerationResult,
     LLMApiTimeoutError,
     ParserError,
+    is_context_window_exception,
     is_typed_rate_limit_exception,
     matches_rate_limit_text,
 )
+from tolokaforge.core.llm.context_note import ContextNote
 from tolokaforge.core.logging import StructuredLogger
 from tolokaforge.core.models import (
+    ContextNoteEvent,
+    ContextRestart,
     Message,
     MessageRole,
     TerminationReason,
@@ -110,7 +114,12 @@ from tolokaforge.core.models import (
 )
 from tolokaforge.core.run_display_events import LLMCallObservation
 from tolokaforge.core.simulation_budget import SimulationBudget
-from tolokaforge.core.summarize_policy import SummarizePolicy, SummarizerFailedError
+from tolokaforge.core.summarize_policy import (
+    ContextNoteTaker,
+    SummarizePolicy,
+    SummarizerFailedError,
+    unanswered_user_message,
+)
 from tolokaforge.core.tool_call_ids import EpisodeUniqueCallIds
 from tolokaforge.core.tool_message_format import TOOL_ERROR_MESSAGE_PREFIX
 from tolokaforge.core.tool_output_truncation import keep_head_and_tail
@@ -201,13 +210,13 @@ class LoopConfig:
     holding it still lets the provider's cache survive the turns in between.
     ``1`` advances every turn.
 
-    ``max_context_tokens``, ``context_watermark`` and ``summarize_policy``
-    arm the context-window summarize seam (see
+    ``max_context_tokens``, ``context_watermark`` and one of
+    ``summarize_policy`` and ``context_note`` arm the context-window seam (see
     :mod:`tolokaforge.core.summarize_policy`). The pre-turn watermark check
     fires only when **all three** are set and
     ``MetricsSink.last_prompt_tokens + context_watermark >=
     max_context_tokens``; any ``None`` leaves the loop's pre-opt-in
-    behaviour intact.
+    behaviour intact. ``context_note`` wins when both ways are given.
 
     ``max_trial_tokens`` is an opt-in per-trial ceiling on cumulative model
     tokens (prompt + completion across every call). Checked before each turn
@@ -234,6 +243,7 @@ class LoopConfig:
     max_context_tokens: int | None = None
     context_watermark: int | None = None
     summarize_policy: SummarizePolicy | None = None
+    context_note: ContextNote | None = None
 
 
 @dataclass(frozen=True)
@@ -508,6 +518,9 @@ class LoopOutcome:
     dropping it from the measured denominator. See obligation 4 on
     :class:`AgentLoop`.
     """
+    context_note_events: tuple[ContextNoteEvent, ...] = ()
+    """Each time the model was asked for a note to restart from, in order; the caller
+    puts them on the trajectory. Empty for a loop that has no such seam."""
 
 
 @runtime_checkable
@@ -1176,6 +1189,11 @@ class ToolCallingLoop:
     # can rewrite the wire view while the recorded history keeps the full
     # pre-summarize timeline for grading.
     _wire_messages: list[Message] = field(default_factory=list, init=False)
+    _context_note_events: list[ContextNoteEvent] = field(default_factory=list, init=False)
+    # The sink's last prompt size belongs to a conversation that is gone: a restart
+    # happened and no agent call has been recorded on the new one yet.
+    _restarted_unmeasured: bool = field(default=False, init=False)
+    _agent_has_answered: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         self.funnel = ToolCallFunnel(
@@ -1203,6 +1221,9 @@ class ToolCallingLoop:
         self._wire_messages = self._read_as_agent(messages)
         self._excluding_reason_evidence = None
         self._consecutive_stall_turns = 0
+        self._context_note_events = []
+        self._restarted_unmeasured = False
+        self._agent_has_answered = False
 
         for turn in range(self.config.max_turns):
             outcome = self._attempt_turn(turn, system_prompt, messages, start_time)
@@ -1232,6 +1253,7 @@ class ToolCallingLoop:
             termination_reason=termination_reason,
             captured_effective_system_prompt=self._captured_effective_prompt,
             excluding_reason_evidence=self._excluding_reason_evidence,
+            context_note_events=tuple(self._context_note_events),
         )
 
     def _stop_on(
@@ -1244,6 +1266,18 @@ class ToolCallingLoop:
         """
         self._excluding_reason_evidence = decision.excluding_reason_evidence
         return decision.status, decision.reason, True
+
+    def _stop_on_full_window(
+        self, messages: list[Message], what: str
+    ) -> tuple[TrialStatus | None, TerminationReason | None, bool]:
+        """End the trial because the agent's own request does not fit its window.
+
+        Decided here rather than in :attr:`classify_error`, which also sees what a user
+        turn raised: the simulator's full window is not the agent's failure.
+        """
+        self.logger.warning("The agent's request does not fit its context window")
+        self._append_both(messages, self._system_message(f"{what}. Dialogue terminated."))
+        return TrialStatus.FAILED, TerminationReason.CONTEXT_WINDOW_EXCEEDED, True
 
     def _append_both(self, messages: list[Message], message: Message) -> None:
         """Append to the caller-owned recorded list and the wire list.
@@ -1359,33 +1393,38 @@ class ToolCallingLoop:
             suppress_replay = False
             try:
                 result = self._generate(turn, system_prompt, replay_reasoning=replay_reasoning)
-            except litellm.exceptions.ContextWindowExceededError:
+            except Exception as exc:
+                # A first request that does not fit is a fault of the set-up (the task's
+                # opening, an output limit larger than the window), not a conversation
+                # that grew: there is nothing to hand over and nothing to score.
+                if not is_context_window_exception(exc) or not (
+                    self._agent_has_answered or self._restarts_from_a_recap()
+                ):
+                    raise
+                # A conversation that has just been restarted and still does not fit is
+                # not restarted again.
+                if not self._summarize_armed() or self._restarted_unmeasured:
+                    return self._stop_on_full_window(messages, f"Context window exceeded: {exc}")
                 reactive_decision = self._maybe_reactive_summarize(turn, system_prompt, messages)
                 if reactive_decision is not None:
                     self._append_both(
                         messages, self._system_message(reactive_decision.system_message)
                     )
                     return self._stop_on(reactive_decision)
-                if not self._summarize_armed():
-                    raise
                 try:
                     result = self._generate(turn, system_prompt)
-                except litellm.exceptions.ContextWindowExceededError as retry_exc:
-                    self._append_both(
+                except Exception as retry_exc:
+                    if not is_context_window_exception(retry_exc):
+                        raise
+                    return self._stop_on_full_window(
                         messages,
-                        self._system_message(
-                            "Context window exceeded on the post-summarize retry: "
-                            f"{retry_exc}. Dialogue terminated."
-                        ),
-                    )
-                    return (
-                        TrialStatus.FAILED,
-                        TerminationReason.CONTEXT_WINDOW_EXCEEDED,
-                        True,
+                        f"Context window exceeded on the post-summarize retry: {retry_exc}",
                     )
             result.tool_calls = self.funnel.assign_ids(result.tool_calls)
             self._capture_effective_prompt(result)
             self.metrics.record_generation(result)
+            self._restarted_unmeasured = False
+            self._agent_has_answered = True
             if result.parser_errors:
                 self.metrics.record_parser_errors(result.parser_errors)
             self._log_generation(turn, result)
@@ -1705,11 +1744,19 @@ class ToolCallingLoop:
         return self._advance_user_turn(messages)
 
     def _summarize_armed(self) -> bool:
-        return (
-            self.config.max_context_tokens is not None
-            and self.config.context_watermark is not None
-            and self.config.summarize_policy is not None
-        )
+        """Whether a full window can still be handed over.
+
+        ``False`` once the trial's notes are spent: the conversation then runs into
+        the provider's own limit, which ends the trial as ``CONTEXT_WINDOW_EXCEEDED``.
+        """
+        if self.config.max_context_tokens is None or self.config.context_watermark is None:
+            return False
+        if self.config.context_note is not None:
+            return len(self._context_note_events) < self.config.context_note.max_notes
+        return self.config.summarize_policy is not None
+
+    def _restarts_from_a_recap(self) -> bool:
+        return self.config.context_note is None and self._summarize_armed()
 
     def _maybe_summarize(
         self, turn: int, system_prompt: str, messages: list[Message]
@@ -1722,7 +1769,7 @@ class ToolCallingLoop:
         ``None`` when summarize was not armed, when the watermark was not
         crossed, or when summarize succeeded and the loop should continue.
         """
-        if not self._summarize_armed():
+        if not self._summarize_armed() or self._restarted_unmeasured:
             return None
         last = self.metrics.last_prompt_tokens
         if last is None:
@@ -1735,6 +1782,7 @@ class ToolCallingLoop:
             turn=turn,
             system_prompt=system_prompt,
             messages=messages,
+            cause=ContextRestart.WATERMARK,
             trigger=(
                 f"pre-turn watermark (prev prompt_tokens={last}, watermark={watermark}, "
                 f"max_context={max_ctx})"
@@ -1747,17 +1795,15 @@ class ToolCallingLoop:
         """Summarize in response to a raised
         :class:`~litellm.exceptions.ContextWindowExceededError`.
 
-        Returns a :class:`TerminationDecision` on loud-fail, or ``None`` when
-        the caller should retry ``_generate`` once inline. Returns ``None``
-        with no side effect when summarize is not armed — the caller
-        propagates the exception so the classifier handles it.
+        Called only while the seam is armed. Returns a :class:`TerminationDecision`
+        on loud-fail, or ``None`` when the caller should retry ``_generate`` once
+        inline.
         """
-        if not self._summarize_armed():
-            return None
         return self._perform_summarize(
             turn=turn,
             system_prompt=system_prompt,
             messages=messages,
+            cause=ContextRestart.OVERFLOW,
             trigger="reactive context_window_exceeded",
         )
 
@@ -1767,22 +1813,20 @@ class ToolCallingLoop:
         turn: int,
         system_prompt: str,
         messages: list[Message],
+        cause: ContextRestart,
         trigger: str,
     ) -> TerminationDecision | None:
-        assert self.config.summarize_policy is not None  # gated by _summarize_armed
-        policy = self.config.summarize_policy
-        self.logger.info("Summarizing wire history", turn=turn, trigger=trigger)
+        self.logger.info("Restarting the wire history", turn=turn, trigger=trigger)
         try:
-            recap = policy.summarize(system_prompt, self._read_as_agent(messages))
-        except litellm.exceptions.ContextWindowExceededError as exc:
-            return TerminationDecision(
-                reason=TerminationReason.CONTEXT_WINDOW_EXCEEDED,
-                system_message=(
-                    "Summarize call itself exceeded the context window "
-                    f"({trigger}): {exc}. Dialogue terminated."
-                ),
-                status=TrialStatus.FAILED,
-            )
+            if self.config.context_note is None:
+                self._restart_from_recap(turn, system_prompt, messages, trigger)
+            elif not self._restart_from_note(
+                self.config.context_note, turn, system_prompt, messages, cause, trigger
+            ):
+                # The conversation is as it was. Below the limit the trial goes on with it.
+                if cause is ContextRestart.WATERMARK:
+                    return None
+                raise SummarizerFailedError("the model was asked twice for a note and wrote none")
         except SummarizerFailedError as exc:
             return TerminationDecision(
                 reason=TerminationReason.CONTEXT_WINDOW_EXCEEDED,
@@ -1791,6 +1835,85 @@ class ToolCallingLoop:
                 ),
                 status=TrialStatus.FAILED,
             )
+        except Exception as exc:
+            if not is_context_window_exception(exc):
+                raise
+            return TerminationDecision(
+                reason=TerminationReason.CONTEXT_WINDOW_EXCEEDED,
+                system_message=(
+                    "Summarize call itself exceeded the context window "
+                    f"({trigger}): {exc}. Dialogue terminated."
+                ),
+                status=TrialStatus.FAILED,
+            )
+        self._restarted_unmeasured = True
+        return None
+
+    def _restart_from_note(
+        self,
+        note: ContextNote,
+        turn: int,
+        system_prompt: str,
+        messages: list[Message],
+        cause: ContextRestart,
+        trigger: str,
+    ) -> bool:
+        """Ask the model for a note and restart the wire from it; ``False`` if it wrote none.
+
+        The new wire is the opening messages, the note, and a user's message the model has
+        not answered yet. The marker goes to the recorded messages only: the model learns
+        about the restart from the message around its note.
+        """
+
+        def ask(conversation: list[Message]) -> GenerationResult:
+            result = self._send(turn, system_prompt, conversation)
+            self.metrics.record_generation(result)
+            self._log_generation(turn, result)
+            return result
+
+        answer = ContextNoteTaker(note, ask).take(
+            self._wire_messages, overflowed=cause is ContextRestart.OVERFLOW
+        )
+        if answer.note is None:
+            marker = (
+                f"The model was asked for a note before turn {turn} ({trigger}) and wrote none."
+            )
+        else:
+            marker = f"Context restarted from the model's own note before turn {turn} ({trigger})."
+            opening = _opening(self._wire_messages)
+            self._wire_messages = [
+                *opening,
+                Message(role=MessageRole.USER, content=note.resume_message(answer.note), ts=_now()),
+                *unanswered_user_message(self._wire_messages, len(opening)),
+            ]
+        if answer.withheld_tool_call_ids:
+            marker += (
+                " The model was not shown the results of these calls, which did not fit: "
+                f"{', '.join(answer.withheld_tool_call_ids)}."
+            )
+        messages.append(self._system_message(marker))
+        self._context_note_events.append(
+            ContextNoteEvent(
+                message_index=len(messages) - 1,
+                cause=cause,
+                note=answer.note,
+                truncated=answer.truncated,
+                withheld_tool_call_ids=list(answer.withheld_tool_call_ids),
+            )
+        )
+        return answer.note is not None
+
+    def _restart_from_recap(
+        self, turn: int, system_prompt: str, messages: list[Message], trigger: str
+    ) -> None:
+        """Restart the wire from the opening messages and the policy's recap.
+
+        The policy reads the wire, which after an earlier restart opens with that
+        restart's recap. The recorded messages hold every conversation of the trial, and
+        a second recap of all of them would not fit where the first one just did.
+        """
+        assert self.config.summarize_policy is not None  # gated by _summarize_armed
+        recap = self.config.summarize_policy.summarize(system_prompt, list(self._wire_messages))
         self._wire_messages = [
             *_opening(self._wire_messages),
             Message(role=MessageRole.USER, content=recap, ts=_now()),
@@ -1800,7 +1923,6 @@ class ToolCallingLoop:
         )
         self._wire_messages.append(marker)
         messages.append(marker)
-        return None
 
     def _generate(
         self, turn: int, system_prompt: str, *, replay_reasoning: bool = True
@@ -1818,10 +1940,17 @@ class ToolCallingLoop:
         afresh. Only the wire copy is touched; the recorded messages the grader
         reads keep their reasoning, so nothing leaves the trajectory.
         """
+        wire = self._wire_messages
+        if not replay_reasoning:
+            wire = _without_last_assistant_reasoning(wire)
+        return self._send(turn, system_prompt, wire)
+
+    def _send(self, turn: int, system_prompt: str, wire: list[Message]) -> GenerationResult:
+        """One call of the trial's model with its tools, *wire* bounded by the
+        observation window."""
         self.logger.debug("Requesting agent response", turn=turn)
         if self.request_limiter is not None:
             self.request_limiter.acquire()
-        wire = self._wire_messages
         if self.config.observation_window is not None:
             wire = _with_collapsed_observations(
                 wire,
@@ -1829,8 +1958,6 @@ class ToolCallingLoop:
                 turn=turn,
                 polling=self.config.observation_window_polling,
             )
-        if not replay_reasoning:
-            wire = _without_last_assistant_reasoning(wire)
         return self.llm_client.generate(
             system=system_prompt,
             messages=wire,

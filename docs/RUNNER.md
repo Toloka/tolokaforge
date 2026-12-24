@@ -842,7 +842,9 @@ reads through it — it is a `role: system` message and per G3/N3 in
 [`docs/GRADING.md`](GRADING.md:1) is not an event. `Trajectory.messages`
 still carries the full pre-summarize view, so the grader's timeline
 builder is unaffected; only the wire prompt on subsequent turns sees the
-compacted view. A trial that hits the context wall with no recovery
+compacted view. A preset that declares `context_note` restarts from the
+model's own note instead, and the marker reads `"Context restarted from the
+model's own note before turn N (...)."`. A trial that hits the context wall with no recovery
 terminates with `TerminationReason.CONTEXT_WINDOW_EXCEEDED` and
 `TrialStatus.FAILED`; `TrialGrader` auto-fails it without dispatching
 to the runner grader.

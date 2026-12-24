@@ -350,6 +350,10 @@ class OutputWriter:
             traj_data["simulation_steps"] = trajectory.simulation_steps
         if trajectory.environment_errors is not None:
             traj_data["environment_errors"] = trajectory.environment_errors
+        if trajectory.context_note_events:
+            traj_data["context_note_events"] = [
+                event.model_dump(mode="json") for event in trajectory.context_note_events
+            ]
 
         with open(self.output_dir / TRAJECTORY_FILENAME, "w") as f:
             yaml.dump(traj_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)

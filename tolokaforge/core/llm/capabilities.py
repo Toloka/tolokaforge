@@ -18,6 +18,7 @@ from tolokaforge.core.llm.assistant_text_policy import (
 )
 from tolokaforge.core.llm.cache_policy import CachePolicy, NoCache
 from tolokaforge.core.llm.content_policy import OpenAIContent, ToolContentPolicy
+from tolokaforge.core.llm.context_note import ContextNote
 from tolokaforge.core.llm.message_assembly_policy import (
     MessageAssemblyPolicy,
     NullMessageAssembly,
@@ -315,6 +316,16 @@ class ModelCapabilities:
     ``None`` disables the check even when :attr:`max_context_tokens` is set —
     a preset can declare its context size for other uses without opting into
     summarize. See :attr:`max_context_tokens` for the arithmetic.
+    """
+
+    context_note: ContextNote | None = None
+    """How the model hands its work over to itself when the window fills up.
+
+    ``None`` keeps the recap of :class:`~tolokaforge.core.summarize_policy.LLMSummarizer`.
+    A :class:`~tolokaforge.core.llm.context_note.ContextNote` asks the model for a note
+    inside its own conversation instead. Either way :attr:`max_context_tokens` and
+    :attr:`context_watermark` arm the seam; a note without them never fires, and
+    :func:`~tolokaforge.core.llm.presets.build_capabilities` refuses that pair.
     """
 
     openrouter_defaults: OpenRouterConfig | None = None
