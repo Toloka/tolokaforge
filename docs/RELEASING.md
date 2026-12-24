@@ -21,9 +21,11 @@ images' (`image-v*`).
 
 ## Who can release
 
-The release owners are [`volkov`](https://github.com/volkov) and
-[`walyoung1`](https://github.com/walyoung1). Ask either of them to cut a
-release, or for help when one fails.
+The release owners are [`volkov`](https://github.com/volkov),
+[`walyoung1`](https://github.com/walyoung1),
+[`CiroGamboa`](https://github.com/CiroGamboa) and
+[`rsmtnn`](https://github.com/rsmtnn). Ask any of them to cut a release, or for
+help when one fails.
 
 Running a release workflow needs write access to this repository, and nobody
 else has to approve the run. To get write access, ask `volkov`.
