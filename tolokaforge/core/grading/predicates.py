@@ -136,7 +136,10 @@ def date_comparison_key(value: Any) -> datetime | None:
     A string that does not match the ISO-8601 shape gate — ``next week``,
     ``March 2026`` — reads as ``None`` too, for the same reason. So does an
     ISO-8601 form outside the gate's grammar, such as ``20260301`` or a week
-    date, which ``datetime.fromisoformat`` alone would accept.
+    date, which ``datetime.fromisoformat`` alone would accept. So does a
+    valid-shape timestamp whose UTC conversion leaves the representable
+    datetime range, such as ``9999-12-31T12:00:00-23:59``: it is as
+    uncomparable as any other unreadable value, not a raw ``OverflowError``.
     """
     if not isinstance(value, str):
         return None
@@ -148,7 +151,10 @@ def date_comparison_key(value: Any) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        return None
 
 
 def contains(haystack: Any, needle: Any, ci: bool = False) -> bool:

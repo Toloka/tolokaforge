@@ -214,7 +214,20 @@ def test_date_comparison_key_normalizes_an_iso_shape(literal: str, expected: dat
 
 @pytest.mark.parametrize(
     "value",
-    [None, 5, 5.0, True, [], {}, "next week", "March 2026", "2026-13-01", ""],
+    [
+        None,
+        5,
+        5.0,
+        True,
+        [],
+        {},
+        "next week",
+        "March 2026",
+        "2026-13-01",
+        "",
+        "9999-12-31T12:00:00-23:59",
+        "0001-01-01T00:00:00+23:59",
+    ],
     ids=[
         "none",
         "integer",
@@ -226,6 +239,8 @@ def test_date_comparison_key_normalizes_an_iso_shape(literal: str, expected: dat
         "month-only-prose",
         "invalid-month",
         "empty-string",
+        "utc-conversion-overflows-upper-edge",
+        "utc-conversion-overflows-lower-edge",
     ],
 )
 def test_date_comparison_key_reads_a_non_date_as_no_evidence(value: Any) -> None:
