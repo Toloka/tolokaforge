@@ -181,7 +181,10 @@ evidence" is not "agreement".
 - **Office/PDF judge readers not restored.** The new judge offers only
   `read_file` (UTF-8 text); the old (dead) judge had xlsx/docx/pptx/pdf readers.
   Restore as a read-only allowlist before any office-deliverable task lands.
-- **Graded calibration is binarised** at 0.5 — agreement metrics do not catch
-  graded-magnitude drift (a future per-graded MAE metric would).
+- **Graded calibration gates on binarised labels** at 0.5 — `decide_gate`
+  measures met/not-met agreement, not score magnitude; per-criterion graded MAE
+  and paired support (`graded_mae` / `graded_n`) are reported alongside binary
+  agreement on `CriterionAgreement` and in `rubric-calibrator`'s summary table
+  (`graded MAE (n)`), without gating on them.
 - **Single-call grading** risks cross-criterion anchoring; per-criterion calls
   remain a fallback if calibration shows bias.

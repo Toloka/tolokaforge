@@ -21,11 +21,12 @@ trust gate that blocks shipping an under-agreeing rubric.
 
 An ERRORED judge run is a calibration **failure**, never a silent score.
 
-**Graded criteria are calibrated as binarised met/not-met** at the 0.5 threshold
+**Graded criteria are gated as binarised met/not-met** at the 0.5 threshold
 (both the judge's `score` and the human's `score` are thresholded), so accuracy
-and Cohen's κ measure label agreement, not score magnitude. The gate therefore
-does **not** catch graded-magnitude drift (e.g. judge=0.6 vs human=0.9 both count
-as "met" → agreement). A future per-graded MAE metric could close that gap.
+and Cohen's κ measure label agreement rather than score magnitude. To surface
+graded-magnitude drift (e.g. judge=0.6 vs human=0.9 both binarise to "met"), the
+report also computes per-criterion **graded MAE** and paired numeric support
+(`graded MAE (n)`) alongside binary agreement without adding a separate gate.
 
 ## Usage
 
@@ -64,7 +65,7 @@ testcase). The graded criteria are still met, so it is a mixed verdict.
 - `src/rubric_calibrator/report.py` — rich report rendering.
 - `src/rubric_calibrator/cli.py` — typer CLI + trust gate.
 
-The agreement maths — `binarise`, `accuracy`, `cohen_kappa`,
+The agreement maths — `binarise`, `accuracy`, `cohen_kappa`, `graded_mae`,
 `extract_disagreements`, `build_report`, `decide_gate` and their value types —
 lives in the engine at
 [`tolokaforge/core/grading/agreement.py`](../../tolokaforge/core/grading/agreement.py),

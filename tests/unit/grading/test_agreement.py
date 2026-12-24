@@ -24,6 +24,7 @@ from tolokaforge.core.grading.agreement import (
     cohen_kappa,
     decide_gate,
     extract_disagreements,
+    graded_mae,
 )
 
 pytestmark = pytest.mark.unit
@@ -293,3 +294,80 @@ def test_gate_rejects_unknown_metric():
     report = _report_with_kappa(kappa_target_pass=True)
     with pytest.raises(ValueError):
         decide_gate(report, threshold=0.5, metric="f1")
+
+
+# ---------------------------------------------------------------------------
+# graded_mae — magnitude drift, bool exclusion, fail-loud bounds
+# ---------------------------------------------------------------------------
+
+
+def test_graded_mae_catches_magnitude_drift_inside_met_band():
+    obs = [_obs("f1", "tone", True, True, raw_r=0.9, raw_c=0.6)]
+    report = build_report(obs, errored_fixture_ids=[])
+    row = report.per_criterion[0]
+    assert row.accuracy == pytest.approx(1.0)
+    assert not report.disagreements
+    assert row.graded_n == 1
+    assert row.graded_mae == pytest.approx(0.3)
+
+
+def test_graded_mae_excludes_booleans_and_includes_integer_endpoints():
+    # bool is a subclass of int in Python; flat bool labels and None must be skipped
+    # consistently in both orientations, even if the partner is non-finite.
+    excluded = [
+        _obs("f1", "tone", True, True, raw_r=True, raw_c=0.8),
+        _obs("f2", "tone", False, False, raw_r=False, raw_c=0.2),
+        _obs("f3", "tone", True, True, raw_r=0.7, raw_c=True),
+        CriterionObservation("f4", "tone", True, True, reference_raw=None, candidate_raw=0.9),
+        CriterionObservation(
+            "f5", "tone", True, True, reference_raw=None, candidate_raw=float("nan")
+        ),
+        CriterionObservation(
+            "f6", "tone", True, True, reference_raw=float("nan"), candidate_raw=None
+        ),
+        _obs("f7", "tone", True, True, raw_r=True, raw_c=float("nan")),
+        _obs("f8", "tone", True, True, raw_r=float("nan"), raw_c=True),
+    ]
+    assert graded_mae(excluded) == (None, 0)
+
+    # Numeric integer endpoints 0 and 1 are valid graded scores and must count.
+    mixed = [
+        *excluded,
+        _obs("f9", "tone", False, True, raw_r=0, raw_c=1),
+        _obs("f10", "tone", True, True, raw_r=1, raw_c=0.5),
+    ]
+    mae, n = graded_mae(mixed)
+    assert n == 2
+    assert mae == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize(
+    ("raw_r", "raw_c"),
+    [
+        (float("nan"), 0.5),
+        (0.5, float("nan")),
+        (float("inf"), 0.5),
+        (0.5, float("-inf")),
+        (-0.1, 0.5),
+        (0.5, 1.1),
+        (10**400, 0.5),
+    ],
+)
+def test_graded_mae_rejects_non_finite_and_out_of_range_scores(raw_r, raw_c):
+    obs = [_obs("f1", "tone", True, True, raw_r=raw_r, raw_c=raw_c)]
+    with pytest.raises(ValueError, match=r"\[0\.0, 1\.0\]"):
+        graded_mae(obs)
+
+
+def test_graded_mae_exact_match_and_threshold_crossing():
+    exact = _obs("f1", "tone", True, True, raw_r=0.9, raw_c=0.9)
+    crossed = _obs("f2", "tone", True, False, raw_r=0.6, raw_c=0.4)
+    assert graded_mae([exact]) == (pytest.approx(0.0), 1)
+    assert graded_mae([crossed]) == (pytest.approx(0.2), 1)
+
+    report = build_report([exact, crossed], errored_fixture_ids=[])
+    row = report.per_criterion[0]
+    assert len(report.disagreements) == 1
+    assert report.disagreements[0].observation_id == "f2"
+    assert row.graded_n == 2
+    assert row.graded_mae == pytest.approx(0.1)
