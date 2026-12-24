@@ -93,3 +93,6 @@ workflow. The full procedure — both cz-bump workflows, the
 `image-vX.Y.Z` rc-then-stable flow, the version guard between engine and
 image tags, and the PyPI Trusted Publisher configuration — is documented in
 [docs/RELEASING.md](docs/RELEASING.md).
+
+To find out who can release and whom to ask, see
+[Who can release](docs/RELEASING.md#who-can-release).
