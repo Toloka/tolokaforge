@@ -19,6 +19,21 @@ its `[project].version` lives in `tolokaforge_models/pyproject.toml`, and its
 tag namespace (`models-v*`) does not overlap the engine's (`v*`) or the
 images' (`image-v*`).
 
+## Who can release
+
+The release owners are [`volkov`](https://github.com/volkov),
+[`walyoung1`](https://github.com/walyoung1),
+[`CiroGamboa`](https://github.com/CiroGamboa) and
+[`rsmtnn`](https://github.com/rsmtnn). Ask any of them to cut a release, or for
+help when one fails.
+
+Running a release workflow needs write access to this repository, and nobody
+else has to approve the run. To get write access, ask `volkov`.
+
+When an owner changes, update this section and remove the previous owner's
+access to the repository if they no longer need it. Access is granted per
+person, so it does not expire on its own.
+
 ## PyPI package — `vX.Y.Z` (automated)
 
 The package release is driven entirely by
