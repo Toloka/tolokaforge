@@ -26,20 +26,32 @@ and every uncaught
 call itself, to
 :attr:`~tolokaforge.core.models.TerminationReason.CONTEXT_WINDOW_EXCEEDED`.
 Summarize is one attempt: the loop does not summarize the summary.
+
+A preset that declares a :class:`~tolokaforge.core.llm.context_note.ContextNote`
+hands over differently: :class:`ContextNoteTaker` asks the model for a note in the
+conversation that is about to go, with the tools it already has, and the loop
+restarts from the opening messages plus that note.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
-from tolokaforge.core.llm.client import GenerationResult
+from tolokaforge.core.llm.client import GenerationResult, is_context_window_exception
+from tolokaforge.core.llm.context_note import ContextNote
 from tolokaforge.core.models import Message, MessageRole
 
 __all__ = [
+    "AskInConversation",
+    "ContextNoteTaker",
     "LLMSummarizer",
     "NoSummarize",
+    "NoteAnswer",
     "SummarizePolicy",
     "SummarizerFailedError",
+    "unanswered_user_message",
 ]
 
 
@@ -88,8 +100,8 @@ class _SummarizeMetricsSink(Protocol):
 class SummarizePolicy(Protocol):
     """Produces a natural-language recap of a recorded message history.
 
-    The loop passes the effective system prompt and the recorded messages at
-    the summarize point (the same view the grader sees). The returned string
+    The loop passes the effective system prompt and the conversation the agent
+    was last sent, an earlier restart's recap included. The returned string
     lands on the wire right after the user's first message, which the wire keeps
     together with the agent's opening line ahead of it, if the task declared one.
     """
@@ -150,6 +162,115 @@ class LLMSummarizer:
                 "summarize policy returned an empty recap; no handoff message to splice"
             )
         return text
+
+
+AskInConversation = Callable[[list[Message]], GenerationResult]
+"""One billed call of the trial's own model, with its tools, on these messages."""
+
+_ASKS_FOR_A_NOTE = 2
+
+_READABLE_RESULT_CHARS = 2_000
+"""A tool result up to this long is left in place when longer ones are withheld."""
+
+_WITHHELD_TOOL_RESULT = (
+    "[This call was executed, but its result did not fit in your context window and is not "
+    "shown. If the call only read something, make it again when you need it. If it may have "
+    "changed something, the change is made: check before you repeat it.]"
+)
+
+
+@dataclass(frozen=True)
+class NoteAnswer:
+    """What the model answered when it was asked for a note."""
+
+    note: str | None
+    """``None`` when neither answer was a note."""
+
+    truncated: bool
+    withheld_tool_call_ids: tuple[str, ...]
+
+
+class ContextNoteTaker:
+    """Asks the model, inside its own conversation, for a note to restart from.
+
+    The ask only adds a message at the end, so what a provider has cached of the
+    conversation stays usable. An answer that calls a tool or says nothing is no note:
+    its calls are not executed, and the model is asked once more.
+    """
+
+    def __init__(self, note: ContextNote, ask: AskInConversation) -> None:
+        self._note = note
+        self._ask = ask
+
+    def take(self, conversation: list[Message], *, overflowed: bool) -> NoteAnswer:
+        """The model's answer on *conversation*.
+
+        *overflowed* says the provider has already refused this conversation, so its end
+        is shortened at once. Otherwise it is shortened only if the ask does not fit.
+
+        Raises:
+            Exception: Whatever the call raised, a context-window error included when
+                the conversation does not fit even with its end shortened.
+        """
+        if not overflowed:
+            try:
+                return self._ask_for_note(conversation, withheld=())
+            except Exception as exc:
+                if not is_context_window_exception(exc):
+                    raise
+        shortened, withheld = _shorten_the_end(conversation)
+        return self._ask_for_note(shortened, withheld=withheld)
+
+    def _ask_for_note(
+        self, conversation: list[Message], *, withheld: tuple[str, ...]
+    ) -> NoteAnswer:
+        asked = [*conversation, Message(role=MessageRole.USER, content=self._note.request)]
+        for _ in range(_ASKS_FOR_A_NOTE):
+            result = self._ask(asked)
+            text = result.text.strip()
+            if text and not result.tool_calls:
+                return NoteAnswer(
+                    note=text,
+                    truncated=result.finish_reason == "length",
+                    withheld_tool_call_ids=withheld,
+                )
+        return NoteAnswer(note=None, truncated=False, withheld_tool_call_ids=())
+
+
+def unanswered_user_message(conversation: list[Message], opening: int) -> list[Message]:
+    """The user's message that ends *conversation*, unless it is among the first
+    *opening* messages: what a restart has to repeat word for word."""
+    last = conversation[opening:][-1:]
+    return last if last and last[0].role is MessageRole.USER else []
+
+
+def _shorten_the_end(conversation: list[Message]) -> tuple[list[Message], tuple[str, ...]]:
+    """*conversation* without what the last step added, and the calls that lost a result.
+
+    A user's message that ends it is left out, since a restart repeats it. Of the tool
+    results that end it, the long ones are replaced by a line saying so, or all of them
+    when none is long. Earlier messages stay as they were sent, which a route that signs
+    its reasoning requires.
+    """
+    if conversation[-1].role is MessageRole.USER:
+        return conversation[:-1], ()
+    kept = len(conversation)
+    while kept and conversation[kept - 1].role is MessageRole.TOOL:
+        kept -= 1
+    results = conversation[kept:]
+    long = [
+        m for m in results if len(m.content) > _READABLE_RESULT_CHARS or m.content_blocks
+    ] or results
+    withheld = {id(m) for m in long}
+    shortened = [
+        (
+            m.model_copy(update={"content": _WITHHELD_TOOL_RESULT, "content_blocks": None})
+            if id(m) in withheld
+            else m
+        )
+        for m in results
+    ]
+    return [*conversation[:kept], *shortened], tuple(m.tool_call_id or "" for m in long)
 
 
 def _render_history(system_prompt: str, messages: list[Message]) -> str:

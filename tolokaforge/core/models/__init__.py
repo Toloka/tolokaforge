@@ -121,6 +121,8 @@ from tolokaforge.core.models.task_config import (
 )
 from tolokaforge.core.models.trajectory import (
     REPLY_DEFECT_EXCERPT_MAX_CHARS,
+    ContextNoteEvent,
+    ContextRestart,
     CostByRoleMetrics,
     CostByRoleModelMetrics,
     FirstUserMessageSource,
@@ -216,6 +218,8 @@ __all__ = [
     "JudgeUsage",
     # Trajectory concern
     "REPLY_DEFECT_EXCERPT_MAX_CHARS",
+    "ContextNoteEvent",
+    "ContextRestart",
     "CostByRoleMetrics",
     "CostByRoleModelMetrics",
     "FirstUserMessageSource",

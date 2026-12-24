@@ -37,6 +37,7 @@ from tolokaforge.core.llm.content_policy import (
     OpenAIContent,
     ToolContentPolicy,
 )
+from tolokaforge.core.llm.context_note import ContextNote
 from tolokaforge.core.llm.litellm_params import DECLARABLE_FLAGS
 from tolokaforge.core.llm.message_assembly_policy import (
     FillEmptyAssistantAssembly,
@@ -739,6 +740,7 @@ def _validate_overlay(data: dict[str, Any], path: str) -> None:
                     f"expected a mapping, got {type(params).__name__}."
                 )
             _reject_unknown_params(params, _params_slot_known_keys(), f"{where}.params")
+        ContextNote.from_config(block.get("context_note"), f"Preset overlay {path!r} at {where}")
         openrouter_defaults = block.get("openrouter_defaults")
         if openrouter_defaults is not None:
             if not isinstance(openrouter_defaults, dict):
@@ -1332,6 +1334,12 @@ def build_capabilities(
     default_agent_prompt_contract = cfg.get("default_agent_prompt_contract")
     max_context_tokens = cfg.get("max_context_tokens")
     context_watermark = cfg.get("context_watermark")
+    context_note = ContextNote.from_config(cfg.get("context_note"), where)
+    if context_note is not None and (max_context_tokens is None or context_watermark is None):
+        raise ValueError(
+            f"{where}: context_note needs max_context_tokens and context_watermark, "
+            f"which say when the window counts as full; without both it would never fire."
+        )
     openrouter_defaults_cfg = cfg.get("openrouter_defaults")
 
     return ModelCapabilities(
@@ -1380,6 +1388,7 @@ def build_capabilities(
         ),
         max_context_tokens=(int(max_context_tokens) if max_context_tokens is not None else None),
         context_watermark=(int(context_watermark) if context_watermark is not None else None),
+        context_note=context_note,
         openrouter_defaults=(
             OpenRouterConfig(**openrouter_defaults_cfg) if openrouter_defaults_cfg else None
         ),
@@ -1493,6 +1502,9 @@ def resolve_context_controls(capabilities: ModelCapabilities) -> dict[str, Any]:
             "observation_window":         int | None,
             "observation_window_polling": int,
             "tool_output_max_chars":      int | None,
+            "max_context_tokens":         int | None,
+            "context_watermark":          int | None,
+            "context_note":               {"request", "resume", "max_notes"} | None,
         }
 
     ``reasoning_history`` is the **effective** setting, not the requested one: a
@@ -1507,12 +1519,21 @@ def resolve_context_controls(capabilities: ModelCapabilities) -> dict[str, Any]:
     what the agent's model reads, so two runs under different caps must not
     record the same block. It bounds the agent's loop only, where the per-tool
     caps a task declares compose with it; those belong to the task, not here.
+
+    ``max_context_tokens`` and ``context_watermark`` say when the conversation is
+    restarted, ``context_note`` how: ``null`` is the recap, a mapping the texts the
+    model was given.
     """
     return {
         "reasoning_history": effective_reasoning_history(capabilities),
         "observation_window": capabilities.observation_window,
         "observation_window_polling": capabilities.observation_window_polling,
         "tool_output_max_chars": capabilities.tool_output_max_chars,
+        "max_context_tokens": capabilities.max_context_tokens,
+        "context_watermark": capabilities.context_watermark,
+        "context_note": (
+            capabilities.context_note.as_record() if capabilities.context_note is not None else None
+        ),
     }
 
 

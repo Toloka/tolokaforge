@@ -435,6 +435,10 @@ def _should_retry_exception(exc: BaseException) -> bool:
     - :class:`ParamValueRefusedError` — a ``param_value_rules`` ``reject``
       refuses the value from the preset, on the same in-process terms.
 
+    A request that does not fit the model's window
+    (:func:`is_context_window_exception`) is not retried either: it does not fit
+    the second time.
+
     The chain is walked because ``_call_with_key_rotation`` wraps every
     provider error in a ``RuntimeError``, so the outer controller never sees
     the provider's exception directly.
@@ -445,6 +449,8 @@ def _should_retry_exception(exc: BaseException) -> bool:
     both controllers; rate-limit probe mode differentiates 429s in ``stop``
     and ``wait`` (see :meth:`LLMClient._build_probe_retrying`), not here.
     """
+    if is_context_window_exception(exc):
+        return False
     return not any(isinstance(link, _NON_RETRIED_EXCEPTIONS) for link in _cause_chain(exc))
 
 
@@ -518,6 +524,47 @@ def is_typed_rate_limit_exception(exc: BaseException) -> bool:
     us as prose only is a harness deficiency, not evidence.
     """
     return _rate_limit_type_evidence(exc) is _RateLimitTypeEvidence.TYPED_429
+
+
+_CONTEXT_WINDOW_STATUSES = frozenset({400, 413})
+
+_CONTEXT_WINDOW_TEXT = re.compile(
+    r"ContextWindowExceededError"
+    r"|context_length_exceeded"
+    r"|maximum context (?:length|limit)"
+    r"|exceeds? (?:the )?(?:model's )?context (?:window|length|limit)"
+    r"|longer than the model's context length"
+    r"|exceeds the available context size"
+    r"|prompt is too long"
+    r"|input is too long"
+    r"|input tokens exceed the configured limit"
+    r"|input token count.{0,60}exceeds"
+    r"|exceeds the maximum number of tokens",
+    re.IGNORECASE,
+)
+"""How providers and gateways word a request that does not fit the model's window:
+the wordings litellm types on its own routes, and those seen behind a relay."""
+
+
+def is_context_window_exception(exc: BaseException) -> bool:
+    """True when *exc* or one of its causes says the request does not fit the window.
+
+    :meth:`LLMClient._call_with_key_rotation` re-raises the provider's error wrapped,
+    so the whole chain is read. litellm types the error on some routes only: behind
+    OpenRouter, and behind a gateway relaying another provider's refusal, the same
+    refusal arrives as a plain bad request. There the text decides, and only on a
+    status a provider refuses the request itself with.
+    """
+    return any(_names_a_full_window(link) for link in _cause_chain(exc))
+
+
+def _names_a_full_window(exc: BaseException) -> bool:
+    if isinstance(exc, litellm.exceptions.ContextWindowExceededError):
+        return True
+    return (
+        getattr(exc, "status_code", None) in _CONTEXT_WINDOW_STATUSES
+        and _CONTEXT_WINDOW_TEXT.search(str(exc)) is not None
+    )
 
 
 def _build_rate_limit_wait(probe: RateLimitProbeConfig) -> wait_base:

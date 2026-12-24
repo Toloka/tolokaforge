@@ -1,5 +1,57 @@
 {
   "$defs": {
+    "ContextNoteEvent": {
+      "additionalProperties": false,
+      "description": "One time the model was asked for a note to itself, and what came of it.\n\nThe messages keep the whole conversation and a ``role: system`` marker where the\nmodel was asked; the text lives here, so a reader of the messages does not take it\nfor something the model said to anyone.",
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/ContextRestart"
+        },
+        "message_index": {
+          "title": "Message Index",
+          "type": "integer"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Note"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "withheld_tool_call_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Withheld Tool Call Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "message_index",
+        "cause",
+        "note"
+      ],
+      "title": "ContextNoteEvent",
+      "type": "object"
+    },
+    "ContextRestart": {
+      "description": "What made the loop ask the model for a note to restart from.",
+      "enum": [
+        "watermark",
+        "overflow"
+      ],
+      "title": "ContextRestart",
+      "type": "string"
+    },
     "CostByRoleMetrics": {
       "additionalProperties": false,
       "description": "One ``role`` row of a trial's cost / token spend, summed across models.\n\nThe per-role view of :class:`CostByRoleModelMetrics`. ``sum(cost_usd)`` over\nthese rows equals :attr:`Metrics.cost_usd` on every trial \u2014 LLM-loop,\nconversational, and coding-harness \u2014 because the harness residual (whole\n``cost_usd``, empty ``usage.calls``) is reconciled onto the ``agent`` row.",
@@ -1961,6 +2013,13 @@
           ],
           "default": null,
           "title": "Attempt Id"
+        },
+        "context_note_events": {
+          "items": {
+            "$ref": "#/$defs/ContextNoteEvent"
+          },
+          "title": "Context Note Events",
+          "type": "array"
         },
         "end_ts": {
           "format": "date-time",

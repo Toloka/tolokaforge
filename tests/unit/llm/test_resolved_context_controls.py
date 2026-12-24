@@ -32,6 +32,9 @@ _CONTROL_KEYS = frozenset(
         "observation_window",
         "observation_window_polling",
         "tool_output_max_chars",
+        "max_context_tokens",
+        "context_watermark",
+        "context_note",
     }
 )
 
